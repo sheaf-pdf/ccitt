@@ -20,107 +20,94 @@ use crate::tables::{BLACK_ENCODE, END_OF_LINE, HORIZONTAL, PASS, VERTICAL, WHITE
 
 pub(crate) mod group3;
 
-/// Why pixels can't be encoded as asked. Each is about the shape of what's
-/// given (the parameters, a length, a count), never about the pixels'
-/// values, and each is found before a bit is written: a refused push
-/// leaves the buffer and the encoder as they were, and a refused
-/// [`Encoder::finish`] leaves the buffer as it was and has used the
-/// encoder up.
+/// Reason an encode call was refused.
 ///
-/// `#[non_exhaustive]`: what a later version writes may bring its own.
+/// Every refusal checks shape or parameters (never pixel contents) and fails
+/// before a single bit is written: a refused push leaves the output buffer and
+/// [`Encoder`] unchanged, and a refused [`Encoder::finish`] leaves the output
+/// buffer unchanged while consuming the encoder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum Unencodable {
-    /// A row of no pixels: [`Params::columns`] is 0.
+    /// [`Params::columns`] is `0`.
     #[error("a row has no pixels")]
     Columns,
-    /// Parameters this encoder doesn't write ([`Encoder::new`] lists those
-    /// it does), each for a reason. In Group 4, end-of-line codes
-    /// ([`Params::end_of_line`]) or any [`Align`] but
-    /// [`Unaligned`](Align::Unaligned), which readers of Group 4 don't agree
-    /// on: some stop at an end-of-line code there, and some don't read rows
-    /// padded to a byte. In Group 3: end-of-line codes with rows that start
-    /// on a byte ([`Align::RowStart`]), since files lay out the pad and the
-    /// code more than one way and readers don't agree on them all, where
-    /// codes ended on a byte ([`Align::EndOfLine`]) are read by each;
-    /// [`Align::EndOfLine`] with no end-of-line codes, which leaves no code
-    /// to fill before; the mixed coding with no end-of-line codes, as T.4
-    /// has its tag bit follow a code (4.2.2); and a
-    /// [`Group3Mixed`](Coding::Group3Mixed) `k` of 0, which is no cadence
-    /// (4.2.1.1).
-    #[error("the parameters aren't ones it writes")]
+    /// Parameter combination not written by this encoder (see [`Encoder::new`]
+    /// for all supported combinations):
+    ///
+    /// - Group 4 with `end_of_line: true` or any [`Align`] other than
+    ///   [`Align::Unaligned`].
+    /// - Group 3 with `end_of_line: true` and [`Align::RowStart`] (use
+    ///   [`Align::EndOfLine`] for byte-aligned EOLs).
+    /// - Group 3 with `end_of_line: false` and [`Align::EndOfLine`] (no EOLs
+    ///   to fill before).
+    /// - [`Coding::Group3Mixed`] with `end_of_line: false` (T.4 §4.2.2 places
+    ///   row tag bits after each EOL).
+    /// - [`Coding::Group3Mixed`] with `k == 0` (invalid cadence, T.4 §4.2.1.1).
+    #[error("unsupported encoder parameters")]
     Format,
-    /// Pixels that aren't whole rows: the last short by `missing` bytes.
+    /// Input slice is not a whole number of rows; the final row is short by
+    /// `missing` bytes.
     #[error("the last row is {missing} bytes short")]
     PartialRow {
-        /// How many bytes the last row lacks.
+        /// Missing bytes needed to complete the final row.
         missing: usize,
     },
-    /// A stride shorter than a row's bytes.
+    /// Stride passed to [`Encoder::push_strided`] is smaller than
+    /// [`Params::stride`].
     #[error("a stride of {stride} bytes is short of a row's {least}")]
     Stride {
-        /// The stride given.
+        /// Stride provided by the caller.
         stride: usize,
-        /// The least a row takes ([`Params::stride`]).
+        /// Minimum row stride in bytes ([`Params::stride`]).
         least: usize,
     },
-    /// A row count stated ([`Params::rows`]) that isn't the rows given:
-    /// more at a push, or fewer at the end.
+    /// Row count did not match [`Params::rows`] (exceeded on push, or fewer on
+    /// finish).
     #[error("{stated} rows stated, {given} given")]
     Rows {
-        /// The count stated.
+        /// Row count declared in [`Params::rows`].
         stated: u32,
-        /// The rows given, those of the call refused among them.
+        /// Total rows provided (including the rejected push).
         given: u64,
     },
-    /// More rows than a `u32` counts, where no count is stated.
+    /// Total rows exceeded `u32::MAX` when [`Params::rows`] is `None`.
     #[error("more rows than 4,294,967,295")]
     TooManyRows,
-    /// A decoded [`Row`] whose pixel width isn't the encoder's
-    /// ([`Encoder::push_row`]).
+    /// Decoded [`Row`] width did not match [`Params::columns`] in
+    /// [`Encoder::push_row`].
     #[error("a row of {actual} pixels given for an encoder of {expected}")]
     Width {
-        /// The encoder's width ([`Params::columns`]).
+        /// Encoder width ([`Params::columns`]).
         expected: u32,
-        /// The row's width ([`Row::columns`]).
+        /// Decoded row width ([`Row::columns`]).
         actual: u32,
     },
 }
 
-/// `pixels` encoded as `params` say and appended to `out`, the block
-/// ended. Gives the parameters that read it back: `params` with its rows
-/// counted, whose
-/// [`DecodeParms::from_params`](crate::pdf::DecodeParms::from_params) is the
-/// `/DecodeParms`.
+/// Encodes packed 1-bit `pixels` under `params`, appending the coded bytes to
+/// `out` and terminating the block.
 ///
-/// `pixels` is whole rows of [`Params::stride`] bytes, one bit a pixel, the
-/// leftmost in a byte's high bit, black the bit value [`Params::polarity`]
-/// says. The bits past `columns` in a row's last byte are padding, not
-/// pixels (ISO 32000-2, 8.9.3), and aren't read, whatever they hold. No
-/// rows is allowed: the block is then its end-of-block pattern alone, or
-/// nothing.
+/// Returns `params` with [`Params::rows`] populated to the encoded row count,
+/// ready to pass straight to [`decode`](crate::decode),
+/// [`DecodeParms::from_params`](crate::pdf::DecodeParms::from_params), or
+/// [`TiffParams::from_params`](crate::tiff::TiffParams::from_params).
 ///
-/// In Group 4 the bytes are those T.6's coding procedure (2.2.4) fixes, as
-/// it leaves an encoder no choice: the same on every target, and the same
-/// as any encoder's that follows it. Then the end-of-facsimile block where
-/// [`Params::end_of_block`] says, which is the default (T.6, 2.4.1.1), and
-/// zero bits to a whole byte (2.4.1.2). No end-of-line code and no pad
-/// between rows is written.
+/// `pixels` must contain a whole number of rows of [`Params::stride`] bytes
+/// (leftmost pixel in bit `0x80` of each byte; black bit set by
+/// [`Params::polarity`]). Trailing bits past `columns` in each row's last byte
+/// are ignored. An empty slice (0 rows) is valid and writes only the
+/// end-of-block pattern (if [`Params::end_of_block`] is `true`).
 ///
-/// In Group 3 a row coded alone is its runs (T.4, 4.1.1), which leave no
-/// choice either, and in the mixed coding the rows coded alone are the
-/// first and every `k`th after it, the rest coded against the row above by
-/// T.6's procedure (T.4, 4.2.1): the bytes are a function of the pixels
-/// and the parameters. Around the rows, the framing the parameters say
-/// ([`Encoder::new`]), then zero bits to a whole byte (ISO 32000-2,
-/// 7.4.6).
+/// See [`Encoder::new`] for supported parameter combinations and framing
+/// details, and [`max_encoded_len`] for sizing `out` up front.
 ///
 /// # Errors
 ///
-/// [`Unencodable`], and then `out` is as it was: every refusal is found
-/// before a bit is written. Given parameters it writes ([`Encoder::new`]),
-/// whole rows, no more of them than a `u32` counts, and as many as are
-/// stated where a count is, there's none: every bit pattern is an image.
+/// Returns [`Unencodable`] before writing any bits to `out` if `params` are
+/// invalid (`Columns` / `Format`), `pixels` ends mid-row (`PartialRow`), or
+/// row count fails `Params::rows` / `u32::MAX` (`Rows` / `TooManyRows`). Any
+/// valid shape and pixel pattern succeeds.
 pub fn encode(pixels: &[u8], params: &Params, out: &mut Vec<u8>) -> Result<Params, Unencodable> {
     let framing = validate_encoder(params)?;
     check_encode_slice(pixels, params)?;
@@ -281,28 +268,43 @@ fn rows_in_slice(rows: &[u8], stride: usize, least: usize) -> Result<usize, Unen
     }
 }
 
-/// An encoder given rows as they come: bands from a scanner, or a page that
-/// isn't held whole, its height known or not. Its bytes are [`encode`]'s
-/// however the rows fall into pushes: the mixed coding's cadence is counted
-/// over the block.
+/// Streaming CCITT Group 3 / Group 4 encoder.
 ///
-/// Each push codes its rows and appends every whole byte coded so far, so
-/// that fewer than 8 bits are held between calls, and none where rows start
-/// on a byte ([`Align::RowStart`]). It holds two rows' changes, whatever the
-/// page's height (Group 3's one-dimensional coding uses one of them), and
-/// allocates no more once they have room for its densest row.
+/// Produces byte-for-byte identical output to [`encode`] regardless of how
+/// rows are batched across [`push`](Encoder::push),
+/// [`push_strided`](Encoder::push_strided), and [`push_row`](Encoder::push_row).
+/// Each push appends all complete bytes produced so far to `out` (holding at
+/// most 7 pending bits between calls, or 0 under [`Align::RowStart`]).
 ///
-/// **How the block ends.** Told its rows ([`Params::rows`]), the encoder
-/// ends the block itself in the push that brings the last of them: the
-/// end-of-block pattern, the pad, and nothing held. Not told, it's ended by
-/// [`finish`](Encoder::finish), which consumes it and gives the rows it
-/// counted. `finish` is always right to call, and where the block has ended
-/// itself it writes nothing more. An encoder not told its rows and dropped
-/// without `finish` loses up to 7 bits of its last row and the end of its
-/// block.
+/// # Block termination
 ///
-/// `Debug` prints its parameters and its row count, never a pixel or a
-/// coded bit.
+/// - When [`Params::rows`] is `Some(n)`, the push delivering row `n` writes
+///   the end-of-block pattern (if enabled) and final byte padding immediately.
+/// - When [`Params::rows`] is `None`, [`finish`](Encoder::finish) writes the
+///   end-of-block pattern and final padding and returns the finalized
+///   [`Params`]. Calling `finish` is always safe (it is a no-op on `out` if
+///   the block already closed at row `n`). Dropping an unfinished encoder
+///   without calling `finish` loses up to 7 buffered bits and any EOB.
+///
+/// `Debug` prints parameters and row count without exposing pixel data.
+///
+/// # Example
+///
+/// ```
+/// use ccitt::{Encoder, Options, Params, Polarity, decode};
+///
+/// let params = Params::group4(16, Polarity::BlackIs1);
+/// let mut coded = Vec::new();
+/// let mut enc = Encoder::new(&params).unwrap();
+///
+/// // Push tightly packed rows, then strided rows (padding bytes ignored):
+/// enc.push(&[0x00, 0x00], &mut coded).unwrap();
+/// enc.push_strided(&[0x3c, 0x0f, 0xff, 0xff], 4, &mut coded).unwrap();
+/// assert_eq!(enc.rows(), 2);
+///
+/// let written = enc.finish(&mut coded).unwrap();
+/// assert_eq!(decode(&coded, &written, &Options::DEFAULT).unwrap(), [0x00, 0x00, 0x3c, 0x0f]);
+/// ```
 #[must_use = "an encoder codes nothing until it's given rows, and its block ends in `finish`"]
 pub struct Encoder<S = Scratch> {
     params: Params,
@@ -320,56 +322,38 @@ pub struct Encoder<S = Scratch> {
 }
 
 impl Encoder {
-    /// An encoder of rows as `params` say, none given yet. A row count they
-    /// state is held to: no more at a push, no fewer at the end.
+    /// Creates a new streaming encoder for `params`.
     ///
-    /// What it writes, each with the end-of-block pattern where
-    /// [`Params::end_of_block`] says and without it, and the bytes a
-    /// function of the pixels and these:
+    /// # Supported parameter combinations
     ///
-    /// - **Group 4**, with no end-of-line codes and [`Align::Unaligned`]:
-    ///   every row coded against the row above it, the first against a
-    ///   white row (T.6, 2.2.1), and the end-of-facsimile block, two
-    ///   end-of-line codes (2.4.1.1).
-    /// - **Group 3, one-dimensional**: every row coded alone, its runs from
-    ///   white (T.4, 4.1.1). With no end-of-line codes, the rows one after
-    ///   another, or under [`Align::RowStart`] each padded to the byte so
-    ///   that the next starts on one, TIFF's compression 2 (TIFF 6.0,
-    ///   section 10). With them ([`Params::end_of_line`]), a code before
-    ///   each row, as T.4 has one before a page's first row and one after
-    ///   each row (4.1.2), but none after the last where no end-of-block
-    ///   pattern follows, so that the block ends with its last row; under
-    ///   [`Align::EndOfLine`] each code, the first among them, after the
-    ///   zeros that end it on a byte, TIFF's fill (section 11, T4Options
-    ///   bit 2).
-    /// - **Group 3, mixed** ([`Coding::Group3Mixed`], `k` 1 or more), with
-    ///   end-of-line codes, [`Align::Unaligned`] or [`Align::EndOfLine`]:
-    ///   as above, each code followed by the tag bit of the row after it, 1
-    ///   for a row coded alone (4.2.2). The block's first row is coded alone
-    ///   and so is every `k`th after it, and no other, the rest against the
-    ///   row above (4.2.1.1), however the rows fall into pushes.
+    /// Every supported coding allows `end_of_block: true` or `false` and
+    /// `BitOrder::MsbFirst` or `LsbFirst` (and always terminates with zero
+    /// padding to a whole byte):
     ///
-    /// The end-of-block pattern in Group 3 is the return to control, six
-    /// end-of-line codes after the last row, the first of them the last
-    /// row's own, each tagged 1 in the mixed coding (4.1.4, 4.2.4); under
-    /// [`Align::EndOfLine`] the first is filled like any other code and the
-    /// five after it follow with none, and under [`Align::RowStart`] the
-    /// six start on the byte. With no rows, the block is the pattern alone,
-    /// or nothing. Every block ends with zero bits to a whole byte.
+    /// - **Group 4 ([`Coding::Group4`]):** `end_of_line: false`,
+    ///   [`Align::Unaligned`]. Emits T.6 2D rows and optional 24-bit EOFB.
+    /// - **Group 3 1D ([`Coding::Group3`]):**
+    ///   - `end_of_line: false` + [`Align::Unaligned`] or [`Align::RowStart`]
+    ///     (TIFF Compression 2).
+    ///   - `end_of_line: true` + [`Align::Unaligned`] or [`Align::EndOfLine`]
+    ///     (TIFF Compression 3 / fill bits). Writes an EOL before each row
+    ///     (omitting a trailing EOL when `end_of_block: false`), and 6 EOLs
+    ///     (RTC) when `end_of_block: true`.
+    /// - **Group 3 2D mixed ([`Coding::Group3Mixed`] with `k >= 1`):**
+    ///   `end_of_line: true` + [`Align::Unaligned`] or [`Align::EndOfLine`].
+    ///   Codes row `0` and every `k`-th row in 1D and all others in 2D, with
+    ///   each EOL followed by its row tag bit and 6 tagged EOLs (RTC) when
+    ///   `end_of_block: true`.
     ///
-    /// It allocates its two rows' changes here, each with room for 4,092
-    /// changes (16 KiB) or for a row's every pixel where that's fewer; a row
-    /// with more grows its room, by doubling and to no more than a change
-    /// for each of its pixels, 4 bytes each. In Group 3's one-dimensional
-    /// coding only one of them is ever used or grown.
+    /// Allocates internal change buffers up front for `min(columns, 4092)`
+    /// entries per row (growing by doubling up to row width if needed; 1D
+    /// only grows one buffer).
     ///
     /// # Errors
     ///
-    /// [`Unencodable::Columns`] for no columns, whatever the coding, and
-    /// [`Unencodable::Format`] for parameters it doesn't write, the rest,
-    /// each for the reason that variant's own words give: the value names
-    /// none. Every refusal about the parameters comes here, before a row is
-    /// given.
+    /// - [`Unencodable::Columns`] if `params.columns == 0`.
+    /// - [`Unencodable::Format`] if `params` uses an unsupported combination
+    ///   (see [`Unencodable::Format`]).
     pub fn new(params: &Params) -> Result<Encoder, Unencodable> {
         let framing = validate_encoder(params)?;
         Ok(Encoder::build(
@@ -381,17 +365,18 @@ impl Encoder {
 }
 
 impl<'s> Encoder<&'s mut Scratch> {
-    /// An encoder of rows as `params` say, borrowing `scratch`'s internal row
-    /// buffers so multi-strip and tiled encoding allocates nothing after the
-    /// first strip. Equivalent to [`Scratch::encoder`].
+    /// Creates a streaming encoder borrowing `scratch`'s internal row buffers
+    /// (equivalent to [`Scratch::encoder`]).
     ///
-    /// When the encoder finishes (via [`Encoder::finish`]) or is dropped
-    /// early, `scratch` retains its row allocations for the next strip.
+    /// Once `scratch` has grown to the widest/densest row across strips or
+    /// tiles, subsequent strips perform zero internal heap allocations. When
+    /// the encoder finishes or is dropped early, `scratch` retains its
+    /// capacity for reuse.
     ///
     /// # Errors
     ///
-    /// [`Unencodable::Columns`] or [`Unencodable::Format`], as
-    /// [`Encoder::new`], leaving `scratch` unchanged.
+    /// Returns [`Unencodable::Columns`] or [`Unencodable::Format`], leaving
+    /// `scratch` unchanged.
     pub fn with_scratch(
         params: &Params,
         scratch: &'s mut Scratch,
@@ -422,31 +407,36 @@ impl<S> Encoder<S> {
 }
 
 impl<S: BorrowMut<Scratch>> Encoder<S> {
-    /// Whole rows of [`Params::stride`] bytes, none or any number, encoded,
-    /// and every whole byte coded so far appended to `out`, so that fewer
-    /// than 8 bits are held after. The push that brings the last row of a
-    /// count stated ends the block (the type's docs).
+    /// Encodes zero or more tightly packed rows (each [`Params::stride`]
+    /// bytes) and appends all complete coded bytes to `out`.
+    ///
+    /// If this push reaches a stated [`Params::rows`], the block is terminated
+    /// immediately (writing any EOB and final zero padding).
     ///
     /// # Errors
     ///
-    /// [`Unencodable::PartialRow`] where `rows` isn't a whole number of
-    /// rows; [`Unencodable::Rows`] where they'd pass the count stated; and
-    /// [`Unencodable::TooManyRows`] where none is stated and the count would
-    /// pass `u32::MAX`. Each is found before a bit is written: `out` and the
-    /// encoder are as they were.
+    /// Checked before any bits are written (leaving `out` and `self`
+    /// unchanged):
+    /// - [`Unencodable::PartialRow`] if `rows.len()` is not a multiple of
+    ///   [`Params::stride`].
+    /// - [`Unencodable::Rows`] if pushing would exceed a stated
+    ///   [`Params::rows`].
+    /// - [`Unencodable::TooManyRows`] if `Params::rows` is `None` and the
+    ///   total would exceed `u32::MAX`.
     pub fn push(&mut self, rows: &[u8], out: &mut Vec<u8>) -> Result<(), Unencodable> {
         self.push_strided(rows, self.params.stride(), out)
     }
 
-    /// Whole rows `stride` bytes apart, encoded as [`Encoder::push`] does:
-    /// for a buffer whose rows are padded past [`Params::stride`], the
-    /// padding not read. The last row may end at its own bytes, anywhere
-    /// from a row's bytes to `stride` after its start.
+    /// Encodes zero or more rows spaced `stride` bytes apart, ignoring
+    /// trailing bytes past [`Params::stride`] in each row.
+    ///
+    /// The final row in `rows` does not need trailing stride padding—its
+    /// length may be anywhere from `Params::stride()` to `stride` bytes.
     ///
     /// # Errors
     ///
-    /// As [`Encoder::push`], and [`Unencodable::Stride`] where `stride` is
-    /// shorter than a row's bytes.
+    /// Same as [`Encoder::push`], plus [`Unencodable::Stride`] if
+    /// `stride < params.stride()`.
     pub fn push_strided(
         &mut self,
         rows: &[u8],
@@ -558,22 +548,21 @@ impl<S: BorrowMut<Scratch>> Encoder<S> {
         Ok(())
     }
 
-    /// Ends the block where it hasn't ended itself: its end-of-block pattern
-    /// where [`Params::end_of_block`] says (in Group 3, after the last row
-    /// coded), then zero bits to a whole byte, appended to `out`. Gives the
-    /// parameters that read the block back, the encoder's with its rows
-    /// counted.
+    /// Finalizes the encoded block, writing the end-of-block pattern (if
+    /// [`Params::end_of_block`] is `true`) and final zero-bit padding to `out`
+    /// if the block was not already closed by reaching [`Params::rows`].
+    ///
+    /// Returns `params` with `rows` set to the total rows encoded.
     ///
     /// # Errors
     ///
-    /// [`Unencodable::Rows`] where a count was stated and fewer rows came.
-    /// Nothing is written, and the encoder is used up, the bits it held
-    /// (fewer than 8) with it: the block can't then be ended, so a count
-    /// is stated only where it's sure.
+    /// Returns [`Unencodable::Rows`] if [`Params::rows`] was stated and fewer
+    /// rows were pushed. Leaves `out` unchanged and consumes the encoder.
     ///
-    /// # After it
+    /// # Compile-time safety
     ///
-    /// `finish` takes the encoder, so a push after it doesn't compile:
+    /// Because `finish` takes `self` by value, pushing after finishing is a
+    /// compile error:
     ///
     /// ```compile_fail,E0382
     /// use ccitt::{Encoder, Params, Polarity};
@@ -1487,7 +1476,7 @@ mod tests {
         assert_eq!(Unencodable::Columns.to_string(), "a row has no pixels");
         assert_eq!(
             Unencodable::Format.to_string(),
-            "the parameters aren't ones it writes"
+            "unsupported encoder parameters"
         );
         // What it does write: without the pattern, and in either polarity,
         // the row count stated or not.

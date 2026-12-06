@@ -1369,7 +1369,7 @@ pub(crate) mod tests {
         }
         assert_eq!(
             Unencodable::Format.to_string(),
-            "the parameters aren't ones it writes"
+            "unsupported encoder parameters"
         );
     }
 

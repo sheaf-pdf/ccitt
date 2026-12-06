@@ -31,54 +31,52 @@ use row::Stop;
 /// (4.1.3).
 const END_OF_LINE_ZEROS: u32 = 11;
 
-/// The caps on a decode, each the caller's, with defaults
-/// ([`Limits::DEFAULT`]). A decode that would pass one ends before the row
-/// that would, and says so ([`End::Cap`]): a cap is never guessed past, and
-/// is no fault, as nothing is wrong with the data.
+/// Resource limits enforced while decoding.
 ///
-/// `#[non_exhaustive]`, so that a cap it gains breaks no caller: outside the
-/// crate, one is made from [`Limits::DEFAULT`] or [`Limits::for_params`] by
-/// the `with_` methods.
+/// If decoding would exceed a limit, the decoder stops cleanly before that row
+/// and reports [`End::Cap`] (reaching a cap is not a [`Fault`]).
+///
+/// Construct from [`Limits::DEFAULT`] or [`Limits::for_params`] and customize
+/// via the `with_*` builders.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct Limits {
-    /// The most bytes of rows a decode gives, each row counted as its
-    /// [`Params::stride`] whether it's painted or not, so that [`scan`] ends
-    /// where [`decode_into`] would. A white row codes in one bit in Group
-    /// 4, and in two in Group 3's mixed coding, so it's this, not the
-    /// data's length, that bounds what comes out: 4 KiB of one bits are
-    /// 32,768 Group 4 rows. [`decode_into`] gives the caller's buffer
-    /// room for no more than this; for the moment the buffer grows, an
-    /// allocator that can't grow a block where it is holds its old room
-    /// beside the new, each within this, as for any `Vec` that grows.
+    /// Maximum decoded pixel bytes produced (`rows * params.stride()`).
+    ///
+    /// Applies equally to [`scan`] and [`decode_into`] so both stop at the
+    /// exact same row. A white row can encode in 1 bit in Group 4 (4 KiB of
+    /// `0xFF` expands to 32,768 rows), so this limit—not input length—bounds
+    /// output memory.
+    ///
+    /// [`decode_into`] never reserves past this cap (transiently, a growing
+    /// `Vec` may hold old and new allocations simultaneously while doubling,
+    /// each within this cap).
     pub output: u64,
-    /// The most room the decoder's own rows are given, in bytes: 8 for each
-    /// change in the two rows it keeps, a change being 4 bytes. A row with
-    /// more changes than that allows ends the decode ([`Cap::Working`]).
-    /// Nothing is reserved from the width: the rows' room starts at no more
-    /// than 4,092 changes each and grows, by doubling, only for a row with
-    /// more. For the moment a row's room grows, an allocator that can't
-    /// grow a block where it is holds the old room beside the new: so the
-    /// decoder can hold up to half as much again as this, and the 32 bytes
-    /// of the two rows' ends. Where damaged rows are tolerated
-    /// ([`Options::damaged_rows`]) it can keep a third row, of no more
-    /// changes than the other two, from the first time it reads rows
-    /// ahead: half as much again as this then, and the same more for the
-    /// moment a row's room grows.
+    /// Maximum working memory (in bytes) for the decoder's two internal row
+    /// change buffers (8 bytes per change across `reference` and `coding`).
+    ///
+    /// - Nothing is pre-allocated from [`Params::columns`]: each buffer starts
+    ///   at most 4,092 changes (16 KiB) and grows by doubling only when a row
+    ///   needs more, stopping with [`Cap::Working`] if a row would exceed this
+    ///   cap.
+    /// - Transiently, while one buffer doubles in an allocator that cannot
+    ///   resize in place, peak memory can reach 1.5× this cap (plus 32 bytes
+    ///   of end sentinels).
+    /// - When [`Options::damaged_rows`] > `0`, Group 3 lookahead may allocate
+    ///   a third row buffer of the same cap (1.5× steady, up to 2× transient).
     pub working: usize,
 }
 
 impl Limits {
-    /// 256 MiB of rows, and 16 MiB of working memory, which no row of up to
-    /// 2,097,152 columns can pass.
+    /// Default limits: 256 MiB output and 16 MiB working memory (enough for
+    /// worst-case alternating rows up to 2,097,152 pixels wide).
     pub const DEFAULT: Limits = Limits {
         output: 256 << 20,
         working: 16 << 20,
     };
 
-    /// [`Limits::DEFAULT`], with the output cap fitted to [`Params::rows`]
-    /// where a row count is stated (`Limits::DEFAULT.with_rows(params, rows)`),
-    /// and [`Limits::DEFAULT`] where none is.
+    /// Returns [`Limits::DEFAULT`] with `output` fitted to `params.rows` when
+    /// `Some(rows)` (via [`Limits::with_rows`]), or unchanged when `None`.
     #[must_use]
     pub const fn for_params(params: &Params) -> Limits {
         match params.rows {
@@ -87,25 +85,24 @@ impl Limits {
         }
     }
 
-    /// These, with no more than `bytes` of rows given.
+    /// Sets [`Limits::output`] to `bytes`.
     #[must_use]
     pub const fn with_output(mut self, bytes: u64) -> Limits {
         self.output = bytes;
         self
     }
 
-    /// These, with the output cap fitted to `rows` of `params`
-    /// (`rows as u64 * params.stride() as u64`).
+    /// Sets [`Limits::output`] to `rows as u64 * params.stride() as u64`.
     ///
-    /// Because `rows` and [`Params::columns`] are `u32`, the product is below
-    /// `2^61` on every target, including 32-bit platforms.
+    /// Overflow-free on all targets (including 32-bit) because `rows` and
+    /// `params.columns` are `u32` (product is `< 2^61`).
     #[must_use]
     pub const fn with_rows(mut self, params: &Params, rows: u32) -> Limits {
         self.output = rows as u64 * params.stride() as u64;
         self
     }
 
-    /// These, with no more than `bytes` of working memory.
+    /// Sets [`Limits::working`] to `bytes`.
     #[must_use]
     pub const fn with_working(mut self, bytes: usize) -> Limits {
         self.working = bytes;
@@ -114,135 +111,148 @@ impl Limits {
 }
 
 impl Default for Limits {
-    /// [`Limits::DEFAULT`].
+    /// Returns [`Limits::DEFAULT`].
     fn default() -> Limits {
         Limits::DEFAULT
     }
 }
 
-/// Whose reading of coded data a decoder takes ([`Options::reading`]).
+/// Decoder compatibility mode ([`Options::reading`]).
 ///
-/// All three read sound data alike: every block the encoder writes, its rows
-/// stated and no wider nor taller than [`PDFIUM_MAX_DIMENSION`], is read
-/// as its pixels under any of them, with no fault. They part on what isn't
-/// sound, and on the framing around the rows.
+/// Clean blocks written by this crate's encoder decode identically under all
+/// three readings, subject to each reading's framing and dimension rules:
+/// - [`Reading::Tiff`] forbids RTC (`end_of_block: true`) on TIFF Compression
+///   2 (`Coding::Group3`, `!end_of_line`, `Align::RowStart`).
+/// - [`Reading::Pdfium`] requires `Params::rows` to be `Some(_)` and
+///   `Params::columns <= PDFIUM_MAX_DIMENSION` (and
+///   [`DecodeParms::pdfium_params`](crate::pdf::DecodeParms::pdfium_params)
+///   also requires height `<= PDFIUM_MAX_DIMENSION`).
 ///
-/// `#[non_exhaustive]`, so that a reading it gains breaks no caller.
+/// The readings differ mainly on framing quirks and damaged input.
 ///
 /// [`PDFIUM_MAX_DIMENSION`]: crate::pdf::PDFIUM_MAX_DIMENSION
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Reading {
-    /// The strict reading, the default: ITU-T T.4 and T.6 (and ISO 32000-2's
-    /// `/CCITTFaxDecode` filter, 7.4.6, Table 11), which corrects nothing. A
-    /// row that can't be read ends the decode, the rows before it standing
-    /// (but where damaged rows are tolerated, [`Options::damaged_rows`]); the
-    /// end-of-block pattern ends the data; and each departure from the
-    /// standards is said ([`FaultKind`]).
+    /// Strict ITU-T T.4 / T.6 and ISO 32000-2 §7.4.6 reading (the default).
+    ///
+    /// Performs no error correction: a damaged row ends decoding (unless
+    /// [`Options::damaged_rows`] > `0` in Group 3 with EOLs), EOFB/RTC ends
+    /// the block, and every spec violation is reported via [`FaultKind`].
     #[default]
     Strict,
-    /// TIFF 6.0's reading (sections 10 and 11, and RFC 2306 Class F), paired
-    /// with [`crate::tiff::TiffParams`].
+    /// TIFF 6.0 (§10, §11) and Class F (RFC 2306) reading, paired with
+    /// [`crate::tiff::TiffParams`].
     ///
-    /// Matches [`Reading::Strict`] for Group 3 with end-of-line codes
-    /// (Compression 3) and Group 4 (Compression 4), including damaged-row
-    /// recovery under [`Options::damaged_rows`] and
-    /// [`Options::damaged_row_policy`]. For TIFF Compression 2 (Modified
-    /// Huffman: [`Coding::Group3`], `end_of_line: false`,
-    /// [`Align::RowStart`]), enforces TIFF 6.0 section 10's strict framing:
+    /// Matches [`Reading::Strict`] for Group 3 with EOLs (Compression 3) and
+    /// Group 4 (Compression 4), including damaged-row recovery via
+    /// [`Options::damaged_rows`] and [`Options::damaged_row_policy`]. For TIFF
+    /// Compression 2 (Modified Huffman: [`Coding::Group3`],
+    /// `end_of_line: false`, [`Align::RowStart`]), enforces TIFF 6.0 §10's
+    /// strict framing:
     ///
-    /// - No end-of-line codes or return-to-control patterns are recognized or
-    ///   consumed at row boundaries (eleven zeros and a one at a row's start
-    ///   fail as [`FaultKind::ShortRow`] rather than being skipped as an EOL
-    ///   or ending cleanly as an RTC).
-    /// - Unused bits padding a row to the next byte boundary are ignored
-    ///   ("don't care") and do not report [`FaultKind::Fill`].
+    /// - EOL and RTC codes are not recognized or consumed (11+ zeros and a `1`
+    ///   at row start fail with [`FaultKind::ShortRow`]; trailing RTC fails
+    ///   with [`FaultKind::DataAfterRows`]).
+    /// - Row-end byte-padding bits are ignored ("don't care") without emitting
+    ///   [`FaultKind::Fill`].
     Tiff,
-    /// PDFium's reading, as of chromium/8152: the rows its fax decoder
-    /// gives of any data, and where it stops, so that a caller draws what a
-    /// viewer built on PDFium draws, and finds where PDFium ends an inline
-    /// image. A row count is required ([`Params::rows`]), as PDFium's
-    /// decoder is always asked for one, and no more than 65,535 columns
-    /// ([`Refused::Pdfium`]);
+    /// PDFium's permissive fax decoder reading (as of chromium/8152), for
+    /// matching PDFium rendering and inline-image end detection.
+    ///
+    /// Requires `Params::rows.is_some()` and
+    /// `Params::columns <= PDFIUM_MAX_DIMENSION` (else [`Refused::Pdfium`]);
+    /// build parameters with
     /// [`DecodeParms::pdfium_params`](crate::pdf::DecodeParms::pdfium_params)
-    /// makes the parameters PDFium draws an image under from its
-    /// `/DecodeParms`, the image's height of rows stated, and
-    /// [`DecodeParms::pdfium_inline_params`](crate::pdf::DecodeParms::pdfium_inline_params)
-    /// those it finds the end of an inline image's data with.
+    /// or [`DecodeParms::pdfium_inline_params`](crate::pdf::DecodeParms::pdfium_inline_params).
     ///
-    /// A row is read as far as its codes go and given as painted so far,
-    /// whatever ends it: bits that are no code, a run or a vertical code
-    /// past the width or left of the one before, a pass with nothing to
-    /// pass, the data's end. No fault ends a decode, and nothing is
-    /// corrected: what follows a damaged row is read as the next, from
-    /// where the row ended. Before each row eleven zeros or more and the one
-    /// after them are taken, wherever they are, and nothing where a one
-    /// comes sooner; after it, the same where end-of-line codes are promised
-    /// ([`Params::end_of_line`]), and where rows start on a byte
-    /// ([`Align::RowStart`]) the bits to it, where they're zeros, and where
-    /// they aren't, no row is put on a byte again. In the mixed coding a tag
-    /// bit opens every row. No end-of-block pattern is ever read, promised
-    /// or not, so its codes are read as rows, or what comes of them; and
-    /// `/DamagedRowsBeforeError` applies to nothing. It stops after the last
-    /// row stated, at the data's end, or at a cap.
-    ///
-    /// Faults are noted by the strict reading's names for the same bits,
-    /// where a row ends early, where bits are taken that are no code, where
-    /// rows stop being put on a byte, and where the data runs out
-    /// ([`FaultKind`]); nothing it doesn't look at is.
+    /// Key behavioral differences from [`Reading::Strict`]:
+    /// - **No fault stops decoding:** on a bad code, overrun, backwards step,
+    ///   empty pass, or truncation, the row emits whatever was painted so far
+    ///   and decoding resumes on the next row.
+    /// - **Framing:** consumes 11+ zeros and a `1` before any row (and after
+    ///   each row when `end_of_line: true`). Under [`Align::RowStart`], skips
+    ///   zero pad bits after each row until the first non-zero pad, after
+    ///   which alignment is permanently disabled. In mixed coding, every row
+    ///   starts with a tag bit.
+    /// - **No EOB & no damaged-row recovery:** EOFB/RTC is never recognized
+    ///   (its bits decode as rows), and [`Options::damaged_rows`] is ignored.
+    ///   Decoding stops only at `Params::rows`, end of input, or a [`Cap`].
+    /// - **Fault reporting:** emits matching [`FaultKind`] values where
+    ///   PDFium inspects the condition; unchecked conditions (missing EOLs,
+    ///   EOB, mixed first-row tag) emit no fault.
     Pdfium,
 }
 
-/// What pixels stand in for a damaged Group 3 row when damaged rows are
-/// tolerated ([`Options::damaged_rows`]).
-///
-/// `#[non_exhaustive]`, so that a strategy it gains breaks no caller.
+/// Replacement strategy for a damaged Group 3 row when
+/// [`Options::damaged_rows`] > `0`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Replacement {
-    /// The row before it where that row decoded sound, or a white row where
-    /// that row was itself a replacement or there is none: ISO 32000-2
-    /// Table 11's rule. The default.
+    /// Previous row if it decoded cleanly, otherwise an all-white row
+    /// (ISO 32000-2 Table 11 default).
     #[default]
     PreviousIfSoundElseWhite,
-    /// The last row that decoded sound, repeated across consecutive damaged
-    /// rows, or a white row where no row has decoded sound yet.
+    /// Last cleanly decoded row repeated across consecutive damaged rows, or
+    /// an all-white row if no sound row has been decoded yet.
     RepeatPrevious,
-    /// Always a white row.
+    /// Always an all-white row.
     White,
-    /// The runs decoded before the fault, with the remainder of the row white
-    /// (matching `libtiff`'s partial-row behavior on damaged Group 3 lines).
+    /// Partial runs decoded before the fault, with the remainder of the row
+    /// filled white (matching `libtiff`'s partial-row behavior).
     KeepPartial,
 }
 
-/// How [`Options::damaged_rows`] bounds damaged rows in Group 3.
-///
-/// `#[non_exhaustive]`, so that a scope it gains breaks no caller.
+/// Whether [`Options::damaged_rows`] limits total or consecutive damaged rows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum DamagedRowScope {
-    /// Total damaged rows across the whole decode (ISO 32000-2
-    /// `/DamagedRowsBeforeError`). The default.
+    /// Total damaged rows across the entire decode (ISO 32000-2
+    /// `/DamagedRowsBeforeError`, default).
     #[default]
     Total,
     /// Consecutive damaged rows in a run (TIFF Class F
-    /// `ConsecutiveBadFaxLines`): every sound row resets the consecutive count
-    /// to 0.
+    /// `ConsecutiveBadFaxLines`): every sound row resets the counter to `0`.
     Consecutive,
 }
 
-/// How the decoder recovers from damaged Group 3 rows when
-/// [`Options::damaged_rows`] is above 0: what pixels stand in for a damaged
-/// row ([`Replacement`]) and whether [`Options::damaged_rows`] bounds total or
-/// consecutive damaged rows ([`DamagedRowScope`]).
+/// Damaged-row recovery policy for Group 3 streams with EOLs when
+/// [`Options::damaged_rows`] > `0`.
 ///
-/// `#[non_exhaustive]`, so that a field it gains breaks no caller: outside the
-/// crate, one is made from [`DamagedRowPolicy::DEFAULT`] or
-/// [`DamagedRowPolicy::new`] and adjusted with its `with_` methods.
+/// Construct from [`DamagedRowPolicy::DEFAULT`] or [`DamagedRowPolicy::new`]
+/// and adjust with [`with_replacement`](DamagedRowPolicy::with_replacement)
+/// and [`with_scope`](DamagedRowPolicy::with_scope).
+///
+/// # Example (TIFF Class F consecutive-bad-line recovery)
+///
+/// ```
+/// use ccitt::{
+///     Coding, DamagedRowPolicy, DamagedRowScope, Options, Params, Polarity, Reading, Replacement,
+///     decode_into,
+/// };
+///
+/// // 3 rows of 8 pixels with EOLs; row 1 is corrupted (ten zeros + one).
+/// let coded = [0x00, 0x17, 0x6e, 0x00, 0x20, 0x04, 0x00, 0x66, 0x00, 0x20];
+/// let params = Params::new(Coding::Group3, 8, Polarity::BlackIs1)
+///     .with_rows(3)
+///     .with_end_of_line(true)
+///     .with_end_of_block(false);
+/// let options = Options::DEFAULT
+///     .with_reading(Reading::Tiff)
+///     .with_damaged_rows(2)
+///     .with_damaged_row_policy(DamagedRowPolicy::new(
+///         Replacement::KeepPartial,
+///         DamagedRowScope::Consecutive,
+///     ));
+///
+/// let mut out = Vec::new();
+/// let done = decode_into(&coded, &params, &options, &mut out).unwrap();
+/// assert_eq!((done.rows, done.replaced, done.max_consecutive_replaced), (3, 1, 1));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct DamagedRowPolicy {
-    /// What pixels stand in for a replaced row.
+    /// Replacement pixel strategy for each damaged row.
     pub replacement: Replacement,
     /// Whether [`Options::damaged_rows`] bounds total or consecutive damaged
     /// rows.
@@ -250,27 +260,27 @@ pub struct DamagedRowPolicy {
 }
 
 impl DamagedRowPolicy {
-    /// ISO 32000-2 Table 11's policy: [`Replacement::PreviousIfSoundElseWhite`]
-    /// bounded by [`DamagedRowScope::Total`].
+    /// ISO 32000-2 Table 11 default: [`Replacement::PreviousIfSoundElseWhite`]
+    /// with [`DamagedRowScope::Total`].
     pub const DEFAULT: DamagedRowPolicy = DamagedRowPolicy::new(
         Replacement::PreviousIfSoundElseWhite,
         DamagedRowScope::Total,
     );
 
-    /// A policy with `replacement` pixels and `scope` counting.
+    /// Creates a policy with `replacement` and `scope`.
     #[must_use]
     pub const fn new(replacement: Replacement, scope: DamagedRowScope) -> DamagedRowPolicy {
         DamagedRowPolicy { replacement, scope }
     }
 
-    /// This policy, replacing damaged rows with `replacement`.
+    /// Sets [`DamagedRowPolicy::replacement`].
     #[must_use]
     pub const fn with_replacement(mut self, replacement: Replacement) -> DamagedRowPolicy {
         self.replacement = replacement;
         self
     }
 
-    /// This policy, bounding [`Options::damaged_rows`] by `scope`.
+    /// Sets [`DamagedRowPolicy::scope`].
     #[must_use]
     pub const fn with_scope(mut self, scope: DamagedRowScope) -> DamagedRowPolicy {
         self.scope = scope;
@@ -279,126 +289,69 @@ impl DamagedRowPolicy {
 }
 
 impl Default for DamagedRowPolicy {
-    /// [`DamagedRowPolicy::DEFAULT`].
+    /// Returns [`DamagedRowPolicy::DEFAULT`].
     fn default() -> DamagedRowPolicy {
         DamagedRowPolicy::DEFAULT
     }
 }
 
-/// What a decoder is given beside the data and its parameters: its caps,
-/// how many damaged rows it tolerates, and whose reading it takes.
+/// Decoder configuration: resource [`Limits`], Group 3 damaged-row recovery,
+/// and compatibility [`Reading`].
 ///
-/// `#[non_exhaustive]`, so that an option it gains breaks no caller:
-/// outside the crate, one is made by [`Options::new`] or
-/// [`Options::for_params`], or is [`Options::DEFAULT`], and changed by its
-/// `with_` methods.
+/// Construct from [`Options::DEFAULT`], [`Options::new`], or
+/// [`Options::for_params`] and customize via the `with_*` builders.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct Options {
-    /// The caps on a decode.
+    /// Output and working-memory caps.
     pub limits: Limits,
-    /// How many damaged rows [`Reading::Strict`] and [`Reading::Tiff`] tolerate
-    /// before a damaged row ends a decode, a PDF's `/DamagedRowsBeforeError`
-    /// ([`DecodeParms::damaged_rows`](crate::pdf::DecodeParms::damaged_rows)).
-    /// 0, the default, tolerates none: a damaged row ends the decode, the
-    /// rows before it standing. Under [`Reading::Pdfium`] it applies to
-    /// nothing, as PDFium never reads the key and no fault ends a decode
-    /// there.
+    /// Maximum damaged rows tolerated before aborting (PDF
+    /// `/DamagedRowsBeforeError`, TIFF Class F bad-line cap).
     ///
-    /// Above 0 it applies only where ISO 32000-2's Table 11 has it apply
-    /// (7.4.6): in Group 3, either coding, with end-of-line codes promised
-    /// ([`Params::end_of_line`]). There a damaged row, one whose decode
-    /// meets a fault a row can't be read past ([`FaultKind`]), is said, its
-    /// end is looked for at the first end-of-line code from the row's first
-    /// bit, and [`Options::damaged_row_policy`] ([`DamagedRowPolicy`]) chooses
-    /// both how the row is replaced ([`Replacement`]) and how this budget is
-    /// counted ([`DamagedRowScope`]). By default ([`DamagedRowPolicy::DEFAULT`]),
-    /// matching ISO 32000-2 Table 11, the row is given as the row before it
-    /// where that row was decoded sound else white, and the budget counts
-    /// replacements over the whole decode. Each replacement is said
-    /// ([`FaultKind::Replaced`]), marked ([`Row::is_replacement`]), and
-    /// counted ([`Decoded::replaced`], [`Decoded::max_consecutive_replaced`]),
-    /// so a caller can put something else there. Reading goes on at that code.
-    /// The row's fault is named by its own bits, to that code's end, and not
-    /// by the bits after it ([`FaultKind::Extension`] has the one case that
-    /// changes). Once the budget is exhausted (total or consecutive per
-    /// [`DamagedRowPolicy::scope`]), the next damaged row ends the decode at
-    /// its fault; so does a damaged row with no end-of-line code after it.
-    ///
-    /// Under it a row is a line, what lies between two end-of-line codes,
-    /// where the data has lines: a code with a row before it and row data
-    /// after it shows that it has. There a row whose codes come to the
-    /// width and are followed by more before the next code is damaged too,
-    /// [`FaultKind::Overrun`] after its last code, and replaced with what
-    /// follows it, where with no tolerance it stands and what follows is
-    /// read as the next row. So a code missing between two sound rows
-    /// makes one replacement of both, and every row after them a row up on
-    /// where it is with no tolerance; and where no code follows such a row
-    /// before the data's end, it stands, and no code is looked for again:
-    /// a damaged row then ends the decode at its fault.
-    ///
-    /// Data flagged as having codes that has none between its rows has no
-    /// lines, whatever codes end it, the end-of-block pattern among them:
-    /// its rows stand one after another, each after the first said to have
-    /// no code before it ([`FaultKind::NoEndOfLine`]), as with no
-    /// tolerance. So until a code between rows is met, what follows a row
-    /// with no code after it is read ahead as rows, as far as a code, the
-    /// rows stated or a cap: where those are whole and the code after them
-    /// ends the data, or the rows stated or a cap end them, they stand;
-    /// where row data follows that code, it's a line's end, and the row
-    /// and what follows it to that code are one line, damaged; and a row
-    /// followed at once by what is no row is damaged with it either way.
-    /// The last row stated is never looked past. A line with no data, two
-    /// codes one after another, is no row, as with no tolerance
-    /// ([`FaultKind::RepeatedEndOfLine`]), so the rows after it are a row
-    /// up on where a row for each line would have them; but in the mixed
-    /// coding after a code tagged 0, where it's an empty row coded against
-    /// the row above, damaged and replaced.
-    ///
-    /// The look for a damaged row's end, or for a code after a row whole at
-    /// the width, reads on to the next end-of-line code, and where none
-    /// comes, to the data's end: once in a decode at the most, and only
-    /// under this rule, which so costs what follows the rows where no code
-    /// does. The rows read ahead are read once more as they're given, and
-    /// are held in a third row's changes ([`Limits::working`]). `u32::MAX`
-    /// tolerates every damaged row; each replacement is a row like any
-    /// other under the output cap.
-    ///
-    /// **Bytes after the block.** The look doesn't know where a block ends.
-    /// Where a row's end is looked for, a damaged row's or, in data that
-    /// has lines, a row's with no code after it, and the block's own bytes
-    /// hold no end-of-line code after it, a code in the bytes that follow
-    /// is taken for it: the row is replaced, where the block alone ends at
-    /// its fault or lets it stand, and the decode goes on into those
-    /// bytes, its rows, its faults, [`Decoded::replaced`] and
-    /// [`Decoded::read`] then not the block's alone. (In data that has
-    /// shown no line, with the rows stated, rows whole as far as the last
-    /// of them stand whatever follows.) So a caller that tolerates damaged
-    /// rows gives the decoder the block's own bytes, and one that looks
-    /// for where a block ends in data that runs on looks with none
-    /// tolerated.
+    /// - **Default (`0`):** any damaged row stops decoding immediately.
+    /// - **When it applies:** only under [`Reading::Strict`] or
+    ///   [`Reading::Tiff`] in Group 3 (`Coding::Group3` or `Group3Mixed`) with
+    ///   `end_of_line: true`. Ignored in Group 4, without EOLs, and under
+    ///   [`Reading::Pdfium`].
+    /// - **Recovery behavior:** on a row-ending fault, the decoder scans
+    ///   forward to the next EOL, emits the original fault followed by
+    ///   [`FaultKind::Replaced`], produces a replacement row per
+    ///   [`Options::damaged_row_policy`] (marked via [`Row::is_replacement`]
+    ///   and counted in [`Decoded::replaced`] /
+    ///   [`Decoded::max_consecutive_replaced`]), and resumes at that EOL. Once
+    ///   the budget (total or consecutive) is exceeded—or if no EOL follows
+    ///   before end of input—decoding stops at the fault. Set to `u32::MAX` to
+    ///   tolerate unlimited damaged rows (still bounded by [`Limits::output`]).
+    /// - **Lines vs. unframed rows:** once the stream shows EOLs between rows,
+    ///   extra data after a full-width row before the next EOL counts as
+    ///   [`FaultKind::Overrun`] and replaces that line. Streams flagged
+    ///   `end_of_line: true` that contain no EOLs between rows are read ahead
+    ///   (using a third row buffer counted under [`Limits::working`]) so sound
+    ///   unframed rows still decode cleanly.
+    /// - **Hazard — trailing container bytes:** scanning forward for the next
+    ///   EOL does not know where a strip or stream ends. When
+    ///   `damaged_rows > 0`, pass only the strip/stream's own bytes (not a
+    ///   buffer with trailing file data), or a later EOL in unrelated bytes
+    ///   could be consumed.
     ///
     /// ```
     /// use ccitt::{Coding, End, FaultKind, Options, Params, Polarity, decode_into_with};
     ///
-    /// // Three rows of 8 pixels coded alone, an end-of-line code before each:
-    /// // white 2, black 4, white 2 (0111 011 0111); then ten zeros and a one,
-    /// // which are no code; then white 8 (10011); then the last row's own code.
+    /// // Three 8-pixel 1D rows with EOLs; row 1 is corrupted (ten zeros + one).
     /// let coded = [0x00, 0x17, 0x6e, 0x00, 0x20, 0x04, 0x00, 0x66, 0x00, 0x20];
     /// let params = Params::new(Coding::Group3, 8, Polarity::BlackIs1)
     ///     .with_rows(3)
     ///     .with_end_of_line(true)
     ///     .with_end_of_block(false);
     ///
-    /// // With none tolerated, the second row ends the decode.
-    /// let mut pixels = Vec::new();
-    /// let mut faults = Vec::new();
+    /// // With 0 tolerated, row 1 ends decoding.
+    /// let (mut pixels, mut faults) = (Vec::new(), Vec::new());
     /// let decoded =
     ///     decode_into_with(&coded, &params, &Options::DEFAULT, &mut pixels, &mut faults).unwrap();
     /// assert_eq!((decoded.rows, pixels.as_slice()), (1, &[0b0011_1100][..]));
     /// assert!(matches!(decoded.end, End::Fault(_)));
     ///
-    /// // With one, it's given as the row before it, and the third row is read.
+    /// // With 1 tolerated, row 1 is replaced by row 0 and row 2 decodes cleanly.
     /// let options = Options::DEFAULT.with_damaged_rows(1);
     /// let (mut pixels, mut faults) = (Vec::new(), Vec::new());
     /// let decoded = decode_into_with(&coded, &params, &options, &mut pixels, &mut faults).unwrap();
@@ -408,25 +361,22 @@ pub struct Options {
     /// assert_eq!(kinds, [FaultKind::Code, FaultKind::Replaced]);
     /// ```
     pub damaged_rows: u32,
-    /// How damaged Group 3 rows are replaced and counted when
-    /// [`damaged_rows`](Options::damaged_rows) is above 0. Defaults to
-    /// [`DamagedRowPolicy::DEFAULT`] (ISO 32000-2 Table 11: previous row if
-    /// sound else white, total count). Ignored when `damaged_rows == 0` or
-    /// under [`Reading::Pdfium`].
+    /// Replacement pixel strategy and counting scope when
+    /// [`Options::damaged_rows`] > `0`. Defaults to
+    /// [`DamagedRowPolicy::DEFAULT`] (ISO 32000-2 Table 11).
     pub damaged_row_policy: DamagedRowPolicy,
-    /// Whose reading of the data the decode takes: the strict reading,
-    /// [`Reading::Strict`], by default; TIFF 6.0's, [`Reading::Tiff`]; or
-    /// PDFium's, [`Reading::Pdfium`].
+    /// Compatibility reading: [`Reading::Strict`] (default),
+    /// [`Reading::Tiff`], or [`Reading::Pdfium`].
     pub reading: Reading,
 }
 
 impl Options {
-    /// The default caps, [`Limits::DEFAULT`], no damaged row tolerated,
-    /// [`DamagedRowPolicy::DEFAULT`], and the strict reading.
+    /// Default options: [`Limits::DEFAULT`], `damaged_rows: 0`,
+    /// [`DamagedRowPolicy::DEFAULT`], [`Reading::Strict`].
     pub const DEFAULT: Options = Options::new(Limits::DEFAULT);
 
-    /// A decode under `limits`, tolerating no damaged row, with
-    /// [`DamagedRowPolicy::DEFAULT`], read strictly.
+    /// Creates options with `limits`, `damaged_rows: 0`,
+    /// [`DamagedRowPolicy::DEFAULT`], and [`Reading::Strict`].
     #[must_use]
     pub const fn new(limits: Limits) -> Options {
         Options {
@@ -437,31 +387,29 @@ impl Options {
         }
     }
 
-    /// A decode under [`Limits::for_params`], tolerating no damaged row, read
-    /// strictly: its output cap fits [`Params::rows`] where a row count is
-    /// stated, and stays [`Limits::DEFAULT`] where none is.
+    /// Creates options with [`Limits::for_params`] (output cap fitted to
+    /// `params.rows` if present, else [`Limits::DEFAULT`]), `damaged_rows: 0`,
+    /// and [`Reading::Strict`].
     #[must_use]
     pub const fn for_params(params: &Params) -> Options {
         Options::new(Limits::for_params(params))
     }
 
-    /// These, tolerating `rows` damaged rows
-    /// ([`damaged_rows`](Options::damaged_rows)).
+    /// Sets [`Options::damaged_rows`].
     #[must_use]
     pub const fn with_damaged_rows(mut self, rows: u32) -> Options {
         self.damaged_rows = rows;
         self
     }
 
-    /// These, applying `policy` when damaged rows are tolerated
-    /// ([`damaged_row_policy`](Options::damaged_row_policy)).
+    /// Sets [`Options::damaged_row_policy`].
     #[must_use]
     pub const fn with_damaged_row_policy(mut self, policy: DamagedRowPolicy) -> Options {
         self.damaged_row_policy = policy;
         self
     }
 
-    /// These, under `reading` ([`reading`](Options::reading)).
+    /// Sets [`Options::reading`].
     #[must_use]
     pub const fn with_reading(mut self, reading: Reading) -> Options {
         self.reading = reading;
@@ -470,59 +418,59 @@ impl Options {
 }
 
 impl Default for Options {
-    /// [`Options::DEFAULT`].
+    /// Returns [`Options::DEFAULT`].
     fn default() -> Options {
         Options::DEFAULT
     }
 }
 
-/// Why nothing was decoded: the parameters, or the data's length, never
-/// what the data holds, which is no error ([`End`], [`Fault`]). Each is
-/// found before a bit is read or a byte allocated.
+/// Reason a decode or parameter conversion was refused before reading any
+/// stream bits or allocating buffers.
 ///
-/// `#[non_exhaustive]`, so that a refusal it gains breaks no caller.
+/// Corrupt bitstream data is never a `Refused` error—it is reported through
+/// [`Decoded::end`] and [`Sink`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum Refused {
-    /// A row of no pixels: [`Params::columns`] is 0.
+    /// [`Params::columns`] (or TIFF width) is `0`.
     #[error("a row has no pixels")]
     Columns,
-    /// Parameters this crate doesn't read or convert. [`Decoder::new`] reads
-    /// every [`Coding`], [`Align`], and [`BitOrder`](crate::BitOrder), so it
-    /// doesn't return this variant today; [`TiffParams`](crate::tiff::TiffParams)
-    /// returns it for unsupported TIFF uncompressed mode (bit 1 of `T4Options` /
-    /// `T6Options`) or non-canonical TIFF strip layouts.
-    #[error("parameters the decoder doesn't read")]
+    /// Unsupported CCITT format parameters.
+    ///
+    /// [`Decoder::new`] supports every [`Coding`], [`Align`], and
+    /// [`BitOrder`](crate::BitOrder) today; [`TiffParams`](crate::tiff::TiffParams)
+    /// returns this variant for unsupported TIFF uncompressed mode (bit 1 of
+    /// `T4Options` / `T6Options`) or non-canonical TIFF strip layouts.
+    #[error("unsupported CCITT format parameters")]
     Format,
-    /// Data of more than 2⁶¹ − 17 bytes (`u64::MAX / 8 - 16`), whose bits and
-    /// lookahead a `u64` can't count.
+    /// Input slice exceeds `2^61 - 17` bytes (`u64::MAX / 8 - 16`), so bit
+    /// offsets plus lookahead cannot fit in `u64`.
     #[error("more data than its bits can be counted")]
     Input,
-    /// What PDFium makes no fax decoder of: from
-    /// [`DecodeParms::pdfium_params`](crate::pdf::DecodeParms::pdfium_params)
-    /// and
-    /// [`DecodeParms::pdfium_inline_params`](crate::pdf::DecodeParms::pdfium_inline_params),
-    /// columns, or the rows PDFium's decoder is made with, below 1 or past
-    /// [`PDFIUM_MAX_DIMENSION`](crate::pdf::PDFIUM_MAX_DIMENSION); and under
-    /// [`Reading::Pdfium`], no row count stated ([`Params::rows`]) or
-    /// columns past that. [`Columns`](Refused::Columns) and
-    /// [`Input`](Refused::Input) are said first, under any reading.
+    /// Parameters rejected by PDFium's fax decoder:
+    /// - From [`DecodeParms::pdfium_params`](crate::pdf::DecodeParms::pdfium_params)
+    ///   or [`DecodeParms::pdfium_inline_params`](crate::pdf::DecodeParms::pdfium_inline_params):
+    ///   resolved columns or decoder rows outside `1..=PDFIUM_MAX_DIMENSION`.
+    /// - From a decoder under [`Reading::Pdfium`]: `Params::rows` is `None` or
+    ///   `Params::columns > PDFIUM_MAX_DIMENSION`.
+    ///
+    /// [`Refused::Columns`] and [`Refused::Input`] are checked first under all
+    /// readings.
     #[error("parameters PDFium makes no decoder of")]
     Pdfium,
 }
 
-/// Which cap ended a decode.
+/// Resource cap that ended a decode ([`End::Cap`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Cap {
-    /// [`Limits::output`]: the next row's bytes would pass it. No code of
-    /// that row was read.
+    /// [`Limits::output`] would be exceeded by the next row (not read).
     Output,
-    /// [`Limits::working`]: a row has more changes than it allows. The row
-    /// isn't given.
+    /// [`Limits::working`] would be exceeded by the next row's change count
+    /// (row not emitted).
     Working,
-    /// The most rows a `u32` counts, 4,294,967,295, were given where no
-    /// count is stated, and the data goes on.
+    /// `u32::MAX` rows were decoded with `Params::rows == None` and more data
+    /// remains.
     Rows,
 }
 
@@ -536,44 +484,30 @@ impl fmt::Display for Cap {
     }
 }
 
-/// Why decoding ended where it did.
+/// Reason decoding stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum End {
-    /// At the end-of-block pattern, which was read: in Group 4 T.6's
-    /// end-of-facsimile block, two end-of-line codes one after the other
-    /// (2.4.1.1); in Group 3 T.4's return to control, six (4.1.4), each
-    /// followed in the mixed coding by a tag bit of 1 (4.2.4). Never under
-    /// [`Reading::Pdfium`], which reads no pattern.
+    /// Stopped at the end-of-block pattern (EOFB in Group 4; 6-EOL RTC in
+    /// Group 3). Never returned under [`Reading::Pdfium`] or under
+    /// [`Reading::Tiff`] Compression 2.
     EndOfBlock,
-    /// At the rows stated ([`Params::rows`]). After the last row nothing
-    /// was read but the codes that are the block's own, where they were
-    /// next: in Group 3 the last row's own end-of-line code, or, where the
-    /// pattern is promised, codes short of it. The pattern itself, where
-    /// it's promised and next, is [`End::EndOfBlock`]. Under
-    /// [`Reading::Pdfium`], what was read after the last row is what's read
-    /// after any: a code where codes are promised, and the bits to a byte
-    /// where rows are still put on one.
+    /// Reached [`Params::rows`]. Consumes only a trailing Group 3 EOL (or
+    /// partial EOB prefix) if immediately present; if a promised EOB is
+    /// consumed, [`End::EndOfBlock`] is returned instead.
     Rows,
-    /// At the data's end, between rows: fewer than 8 bits were left, all of
-    /// them zeros, the pad to its last byte's end (ISO 32000-2, 7.4.6).
-    /// Under [`Reading::Pdfium`], before a row, whatever was left: zeros,
-    /// which the look for a code took, or nothing.
+    /// Reached end of input cleanly between rows (fewer than 8 trailing zero
+    /// pad bits remaining, or any remaining trailing zeros under
+    /// [`Reading::Pdfium`]).
     Data,
-    /// At a cap of the caller's. Rows may follow; nothing is wrong with the
-    /// data.
+    /// Stopped before exceeding a caller resource limit ([`Cap`]).
     Cap(Cap),
-    /// At a fault a row can't be read past ([`FaultKind`]): the last a sink
-    /// is given. The rows before it stand; its own row isn't given. Where
-    /// damaged rows are tolerated ([`Options::damaged_rows`]), a damaged row
-    /// ends the decode only once the count is used up, or where no
-    /// end-of-line code follows it. Never under [`Reading::Pdfium`], where
-    /// no fault ends a decode.
+    /// Stopped at a row-ending [`Fault`] (the last fault sent to [`Sink`]).
+    /// Rows decoded before the fault are preserved; the failing row is not
+    /// emitted. Never returned under [`Reading::Pdfium`].
     Fault(Fault),
-    /// Nowhere yet: a [`Decoder`] finished before the call that gives no
-    /// row; under [`Reading::Pdfium`], before the last row stated, which
-    /// ends the decode as it's given ([`End::Rows`]), as stating no rows
-    /// ends it as it's made.
+    /// [`Decoder::finish`] was called before [`Decoder::next_row`] returned
+    /// `None` (or before the final stated row under [`Reading::Pdfium`]).
     Unfinished,
 }
 
@@ -590,100 +524,104 @@ impl fmt::Display for End {
     }
 }
 
-/// What a decode came to: how many rows, how far it read, and why it ended.
-/// The faults went to the sink, so whether it was also clean is the sink's
-/// to know: no fault came.
+/// Summary of a completed (or early-finished) decode: row count, bytes
+/// consumed, replacement statistics, and stop reason.
 ///
-/// `Debug` prints counts and places, never a byte of the data or a pixel.
+/// Faults are delivered to [`Sink`] rather than stored here. `Debug` prints
+/// counts and offsets without exposing pixel or stream bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 #[must_use]
 pub struct Decoded {
-    /// The rows given: whole rows only, but under [`Reading::Pdfium`], which
-    /// gives a row as far as its codes went.
+    /// Number of rows decoded (whole rows under `Strict`/`Tiff`; partial rows
+    /// as painted under [`Reading::Pdfium`]).
     pub rows: u32,
-    /// The bytes of the data read: to the last bit of the last code taken,
-    /// rounded up to a byte, as a filter at the end of its data skips to the
-    /// next byte boundary (ISO 32000-2, 7.4.6); never the bytes looked at
-    /// ahead, nor past the data's end. After [`End::Fault`], to the bit the
-    /// fault names.
+    /// Bytes consumed from the input slice, rounded up to a whole byte (ISO
+    /// 32000-2 §7.4.6), excluding unread lookahead bytes. On [`End::Fault`],
+    /// covers through the fault's bit offset.
     ///
-    /// Under [`Reading::Pdfium`], where PDFium's fax decoder stops: after
-    /// the last row given, what's read after any row (a code where codes
-    /// are promised, the bits to a byte where rows are still put on one);
-    /// at the data's end where it ran out first. Data that runs on into
-    /// bytes that aren't its own is read into for as many rows as are
-    /// stated, as PDFium reads an inline image short of its rows into the
-    /// content after it.
+    /// Under [`Reading::Pdfium`], matches PDFium's stop position (including
+    /// any post-row EOL/alignment consumed with the final row), which is used
+    /// with [`scan`] to locate inline-image boundaries.
     pub read: usize,
-    /// Why it ended.
+    /// Why decoding stopped.
     pub end: End,
-    /// How many of the rows given are replacements for damaged rows, where
-    /// damaged rows are tolerated ([`Options::damaged_rows`]; TIFF tag 326,
-    /// `BadFaxLines`); 0 where none is, and under [`Reading::Pdfium`]. Each
-    /// was said ([`FaultKind::Replaced`]), so a decode with any isn't clean.
+    /// Total rows replaced under [`Options::damaged_rows`] (TIFF tag 326,
+    /// `BadFaxLines`); always `0` when `damaged_rows == 0` or under
+    /// [`Reading::Pdfium`].
     pub replaced: u32,
-    /// The longest run of consecutive rows that were replacements for damaged
-    /// rows (TIFF tag 328, `ConsecutiveBadFaxLines`); 0 where none was
-    /// replaced, and under [`Reading::Pdfium`]. Always at most
-    /// [`replaced`](Decoded::replaced).
+    /// Longest consecutive run of replaced rows (TIFF tag 328,
+    /// `ConsecutiveBadFaxLines`); always `<= replaced`.
     pub max_consecutive_replaced: u32,
     /// [`Decoded::is_complete`].
     complete: bool,
 }
 
 impl Decoded {
-    /// Whether the block marked its own end before the data ran out: at its
-    /// end-of-block pattern or at the rows stated ([`End::EndOfBlock`],
-    /// [`End::Rows`]). The bytes after [`read`](Decoded::read) then aren't
-    /// its own, so data that runs on into other bytes, an inline image's,
-    /// ends there; but where damaged rows are tolerated, under which a
-    /// row's end can be found in bytes after the block
-    /// ([`Options::damaged_rows`]). Under [`Reading::Pdfium`] it's the rows
-    /// stated alone, after which nothing more is read than after any row.
+    /// Returns `true` if the block explicitly terminated before end of input
+    /// ([`End::EndOfBlock`] or [`End::Rows`]), meaning bytes after
+    /// [`Decoded::read`] belong to whatever follows the stream (such as a PDF
+    /// inline image's `EI` operator).
     ///
-    /// It isn't whether the decode finished: at the data's end
-    /// ([`End::Data`]) it's false, though every row may have come
-    /// ([`Decoded::is_complete`]).
+    /// Note: returns `false` for [`End::Data`] even when
+    /// [`Decoded::is_complete`] is `true`.
     #[must_use]
     pub const fn ended(&self) -> bool {
         matches!(self.end, End::EndOfBlock | End::Rows)
     }
 
-    /// Whether every row stated was given or, where no count is stated, the
-    /// data ended of itself, at its end-of-block pattern or its end
-    /// ([`End::EndOfBlock`], [`End::Data`]): faults or not.
+    /// Returns `true` if all stated rows were decoded, or (when `Params::rows`
+    /// is `None`) decoding reached [`End::EndOfBlock`] or [`End::Data`],
+    /// regardless of non-fatal faults.
     #[must_use]
     pub const fn is_complete(&self) -> bool {
         self.complete
     }
 }
 
-/// Why [`decode`] didn't give clean rows.
+/// Error returned by [`decode`] and [`Scratch::decode`] when parameters are
+/// refused or the stream did not decode cleanly.
 ///
-/// `#[non_exhaustive]`, and [`Error::Unclean`] too, so that a reason or a
-/// field it gains breaks no caller: only [`decode`] makes one.
+/// `Debug` prints `pixels` by byte length rather than dumping raw pixel bytes.
 ///
-/// `Debug` gives the pixels by their length, never their bytes.
+/// # Example
+///
+/// ```
+/// use ccitt::{Error, Options, Params, Polarity, decode};
+///
+/// // Group 4 stream with a corrupted 3rd row:
+/// let coded = [0x97, 0x67, 0x9e, 0x80, 0x08, 0x00, 0x80];
+/// let params = Params::group4(16, Polarity::BlackIs1).with_rows(3);
+///
+/// match decode(&coded, &params, &Options::DEFAULT) {
+///     Ok(pixels) => unreachable!("corrupted stream: {} bytes", pixels.len()),
+///     Err(Error::Unclean { pixels, decoded, fault, .. }) => {
+///         assert_eq!(decoded.rows, 2);
+///         assert_eq!(pixels.len(), 2 * params.stride());
+///         assert!(fault.is_some());
+///     }
+///     Err(Error::Refused(r)) => unreachable!("valid params: {r}"),
+///     Err(_) => unreachable!(),
+/// }
+/// ```
 #[derive(Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// The parameters were refused: nothing was read.
+    /// Invalid parameters or oversized input; nothing was read or allocated.
     #[error("{0}")]
     Refused(Refused),
-    /// The data didn't decode cleanly: not every row came, or a fault was
-    /// met. The message says the first fault met and, where another ended
-    /// decoding or a cap did, that after it. Under [`Reading::Pdfium`] no
-    /// fault ends a decode, so the rows are every row the reading gave.
+    /// Decoding did not complete cleanly (fewer rows than stated, hit a cap,
+    /// or encountered a fault). Carries all rows decoded so far, the
+    /// [`Decoded`] summary, and the first [`Fault`] if any.
     #[error("the data didn't decode cleanly, {given} given: {why}", given = Given(decoded.rows), why = Why(decoded, fault))]
     #[non_exhaustive]
     Unclean {
-        /// The rows that decoded, as [`decode`] gives them: whole rows only,
-        /// but under [`Reading::Pdfium`], every row it gave, as painted.
+        /// Packed 1-bit pixel rows decoded before stopping (or all rows
+        /// painted under [`Reading::Pdfium`]).
         pixels: Vec<u8>,
-        /// How far it went and why it ended.
+        /// Decode summary and stop reason.
         decoded: Decoded,
-        /// The first fault met, where one was.
+        /// First fault encountered, if any.
         fault: Option<Fault>,
     },
 }
@@ -739,28 +677,22 @@ impl fmt::Display for Why<'_> {
     }
 }
 
-/// `data` decoded at once as `params` say, under `options`' caps: whole
-/// rows of [`Params::stride`] bytes, one bit a pixel, the leftmost in the
-/// high bit of a row's first byte, black the bit value [`Params::polarity`]
-/// says, and the bits past `columns` in a row's last byte 0.
+/// Decodes `data` into a new `Vec<u8>` of packed 1-bit pixel rows (leftmost
+/// pixel in bit `0x80` of each byte; black bit set by [`Params::polarity`];
+/// unused trailing bits past `columns` zeroed).
 ///
-/// The rows are those [`decode_into`] gives; it's that, asked whether every
-/// row came and no fault was met.
+/// Succeeds only when the stream is both complete ([`Decoded::is_complete`])
+/// and fault-free. Callers that want to accept non-fatal faults (such as a
+/// missing EOB or replaced Group 3 rows) or reuse an output buffer should use
+/// [`decode_into`] or [`decode_into_with`].
 ///
 /// # Errors
 ///
-/// [`Error::Refused`] where the parameters are refused, before anything is
-/// read. Else [`Error::Unclean`] unless the decode is complete
-/// ([`Decoded::is_complete`]) with no fault: the rows that did decode, the
-/// [`Decoded`], and the first fault met; so a decode with rows replaced
-/// ([`Options::damaged_rows`]) is unclean, its rows as replaced. A caller
-/// who'd take data with a fault that loses nothing, a missing end-of-block
-/// pattern say, calls [`decode_into_with`] and looks. Under
-/// [`Reading::Pdfium`], where no fault ends a decode, the rows it holds are
-/// every row the reading gave, a damaged one as PDFium paints it; and clean
-/// is as that reading looks, which looks at less than the strict one (no
-/// pattern, no code promised and missing, no tag), so data it calls clean
-/// may not be clean strictly.
+/// - [`Error::Refused`] if parameters or input size are invalid (before
+///   reading or allocating).
+/// - [`Error::Unclean`] if decoding stops short, hits a [`Cap`], or records
+///   any [`Fault`] (including replaced rows under [`Options::damaged_rows`]).
+///   The error carries the decoded rows, [`Decoded`] summary, and first fault.
 pub fn decode(data: &[u8], params: &Params, options: &Options) -> Result<Vec<u8>, Error> {
     // The first fault alone: once it has one, the work for the rest is
     // skipped.
@@ -798,13 +730,13 @@ pub(crate) fn decode_in_scratch(
     }
 }
 
-/// `data` decoded as `params` say, under `options`' caps, its rows appended
-/// to `out` as [`decode`] gives them: [`decode_into_with`] with no sink, so
-/// that no work is done for faults.
+/// Decodes `data` into `out`, skipping fault reporting (`&mut ()` sink).
+///
+/// Equivalent to `decode_into_with(data, params, options, out, &mut ())`.
 ///
 /// # Errors
 ///
-/// [`Refused`], as [`decode_into_with`].
+/// Returns [`Refused`] if parameters or input size are invalid.
 pub fn decode_into(
     data: &[u8],
     params: &Params,
@@ -814,40 +746,25 @@ pub fn decode_into(
     decode_into_with(data, params, options, out, &mut ())
 }
 
-/// `data` decoded as `params` say, under `options`' caps and in the reading
-/// they say ([`Options::reading`]), its rows appended to `out` as [`decode`]
-/// gives them, each fault given to `sink` as it's met.
+/// Decodes `data` under `params` and `options`, appending packed 1-bit pixel
+/// rows to `out` and reporting any faults to `sink`.
 ///
-/// Rows that didn't decode aren't made up: `out` grows by the rows given and
-/// no more. Where it lacks room for the next row, it's grown to twice what
-/// this call has appended, or by a row where that's more, and to no more
-/// than the output cap leaves nor than the rows still stated need: so
-/// nothing is reserved past the cap, nor for rows not yet decoded (what's
-/// held for the moment `out` grows is [`Limits::output`]'s to say). A
-/// caller who wants a whole image makes its rows of zeros after, from where
-/// `out` stood before the call (`out.resize(start + rows * stride, 0)`),
-/// and the rows that never came are sample 0, under either polarity.
-///
-/// `data` may run on into bytes that aren't its own: nothing after the last
-/// row stated is read but the codes that are the block's own, where
-/// they're next ([`Decoded::read`]): the end-of-block pattern where it's
-/// promised, and in Group 3 the last row's own end-of-line code where the
-/// data has codes ([`Params::rows`]), each code looked for in 32 bits and
-/// no further. So what a call costs follows the bits read and the bytes
-/// painted, not the slice's length; but where damaged rows are tolerated,
-/// the look for a damaged row's end, which reads on to the next
-/// end-of-line code, or to the data's end once at the most, and takes a
-/// code in the bytes after a block for a row's end where the block has
-/// none ([`Options::damaged_rows`]). Under [`Reading::Pdfium`] nothing
-/// after the last row stated is read but what's read after any row, and
-/// short of them the decode reads on into whatever follows, as PDFium does:
-/// so a caller that draws an image gives its own bytes, and one that looks
-/// for where an inline image ends gives everything after `ID`.
+/// - **No fabricated rows:** `out` grows only for rows actually decoded,
+///   reserving incrementally up to [`Limits::output`] and any stated
+///   [`Params::rows`] (never pre-allocating from untrusted dimensions). To
+///   pad a short image with sample `0`, call
+///   `out.resize(start + rows * params.stride(), 0)` afterwards.
+/// - **Trailing data:** `data` may extend past the end of the CCITT block
+///   (e.g., an inline PDF image)—under `Strict`/`Tiff` with `damaged_rows == 0`,
+///   at most 32 bits are inspected for a trailing EOB/EOL after the final
+///   stated row. When `damaged_rows > 0`, pass only the stream's own bytes
+///   (see [`Options::damaged_rows`]).
 ///
 /// # Errors
 ///
-/// [`Refused`], before a bit is read or a byte allocated. Damage is never
-/// an error here: it's in [`Decoded::end`], and each fault goes to the sink.
+/// Returns [`Refused`] before reading or allocating if parameters or input
+/// size are invalid. Bitstream damage is never an error here—inspect
+/// [`Decoded::end`] and `sink`.
 pub fn decode_into_with<S: Sink + ?Sized>(
     data: &[u8],
     params: &Params,
@@ -911,37 +828,27 @@ fn drive_decode_into<S: Sink>(
     decoder.finish()
 }
 
-/// `data` read as [`decode_into`] reads it, with no pixel made, under any
-/// reading ([`Options::reading`]): how many rows, how far it reads and why
-/// it ends, the same as [`decode_into`] gives for the same arguments.
-/// [`scan_with`] with no sink.
+/// Decodes `data` without painting pixels, returning the exact same
+/// [`Decoded`] result (rows, byte offset, stop reason) as [`decode_into`].
 ///
-/// Under [`Reading::Pdfium`] and the rows PDFium's decoder is made with
-/// ([`DecodeParms::pdfium_inline_params`](crate::pdf::DecodeParms::pdfium_inline_params)),
-/// it reads what that decoder reads of an
-/// inline image's data, everything after `ID`: [`Decoded::read`] is where
-/// PDFium's decoder stops, where the decode ends at the rows stated
-/// ([`End::Rows`]) or the data's end ([`End::Data`]). A cap ends it sooner
-/// ([`End::Cap`]), where PDFium, which has none, reads on:
-/// [`Limits::output`] counts each row though none is made, so a caller that
-/// looks for PDFium's stop fits the cap to the rows stated
-/// ([`Options::for_params`], under 512 MiB at the most), or takes a decode a
-/// cap ended as a stop not found.
+/// Useful for validating streams, counting rows, or locating PDF inline-image
+/// boundaries (for PDFium's stop position, pair [`Reading::Pdfium`] with
+/// [`DecodeParms::pdfium_inline_params`](crate::pdf::DecodeParms::pdfium_inline_params)
+/// and [`Options::for_params`]).
 ///
 /// # Errors
 ///
-/// [`Refused`], as [`decode_into`].
+/// Returns [`Refused`], as [`decode_into`].
 pub fn scan(data: &[u8], params: &Params, options: &Options) -> Result<Decoded, Refused> {
     scan_with(data, params, options, &mut ())
 }
 
-/// `data` read as [`decode_into_with`] reads it, with no pixel made, each
-/// fault given to `sink` as it's met: the same faults, and the same
-/// [`Decoded`], as [`decode_into_with`] for the same arguments.
+/// Like [`scan`], while also reporting faults to `sink` (matching
+/// [`decode_into_with`] identically without painting pixels).
 ///
 /// # Errors
 ///
-/// [`Refused`], as [`decode_into`].
+/// Returns [`Refused`], as [`decode_into`].
 pub fn scan_with<S: Sink + ?Sized>(
     data: &[u8],
     params: &Params,
@@ -991,28 +898,41 @@ impl Buffers<'_> {
     }
 }
 
-/// A decoder that gives one row at a time, of any [`Coding`] and under any
-/// reading ([`Options::reading`]), for a caller that paints rows into a
-/// layout of its own, or stops when it has the rows it wants.
-/// [`decode_into`] and [`scan`] are this, driven to the end.
+/// Streaming row-by-row CCITT decoder supporting all [`Coding`]s and
+/// [`Reading`]s.
 ///
-/// Each [`next_row`](Decoder::next_row) reads the codes of one row and no
-/// more, and gives it, to be painted into a buffer of the caller's
-/// ([`Row::paint`]); where damaged rows are tolerated, it may look ahead
-/// for the next end-of-line code first, and read ahead the rows before
-/// it, and a row it replaces reads to that code
-/// ([`Options::damaged_rows`]). Under [`Reading::Pdfium`] it reads with a
-/// row what that reading reads after it: a code where codes are promised,
-/// and the bits to a byte where rows are still put on one. It holds two
-/// rows' changes, the row given and the one being decoded, whatever the
-/// image's height, each with room for no more than [`Limits::working`]
-/// allows, and allocates nothing once they have room for its densest row;
-/// where damaged rows are tolerated, a third row's, made the first time
-/// rows are read ahead. Its sink, `S`, is given each fault as it's met:
-/// `()`, the default, wants none.
+/// Each call to [`next_row`](Decoder::next_row) decodes one row and returns a
+/// borrowed [`Row`] that can be painted into a caller-managed buffer
+/// ([`Row::paint`]) or transcoded directly into an [`Encoder`](crate::Encoder)
+/// via [`Encoder::push_row`](crate::Encoder::push_row). Call
+/// [`finish`](Decoder::finish) (or [`finish_with_sink`](Decoder::finish_with_sink))
+/// when done to inspect [`Decoded`].
 ///
-/// `Debug` prints its parameters, the data's length, how far it has read
-/// and its row count, never a byte of the data or a pixel.
+/// Holds two internal row change buffers bounded by [`Limits::working`] (plus
+/// a third lookahead buffer if Group 3 damaged-row recovery triggers). Faults
+/// are delivered to sink `S` (default `()`, which skips fault-only work).
+/// `Debug` prints parameters, input length, bit offset, and row count without
+/// exposing pixel or stream bytes.
+///
+/// # Example
+///
+/// ```
+/// use ccitt::{Decoder, Options, Params, Polarity, encode};
+///
+/// let pixels = [0x00, 0x00, 0x3c, 0x0f]; // two 16-pixel rows
+/// let params = Params::group4(16, Polarity::BlackIs1);
+/// let mut coded = Vec::new();
+/// let written = encode(&pixels, &params, &mut coded).unwrap();
+///
+/// let mut image = vec![0u8; 2 * written.stride()];
+/// let mut decoder = Decoder::new(&coded, &written, &Options::DEFAULT).unwrap();
+/// while let Some(row) = decoder.next_row() {
+///     let offset = row.index() as usize * row.stride();
+///     row.paint(&mut image[offset..offset + row.stride()]).unwrap();
+/// }
+/// assert!(decoder.finish().is_complete());
+/// assert_eq!(image, pixels);
+/// ```
 #[must_use = "a decoder reads nothing until its rows are asked for"]
 pub struct Decoder<'d, S = ()> {
     reader: Reader<'d>,
@@ -1075,24 +995,23 @@ pub struct Decoder<'d, S = ()> {
 }
 
 impl<'d> Decoder<'d> {
-    /// A decoder of `data` as `params` say, under `options`' caps, that
-    /// gives no fault to anyone: [`Decoder::with_sink`] given `()`. Nothing
-    /// is read yet.
+    /// Creates a streaming decoder for `data` with no fault sink (`()`).
+    /// Equivalent to `Decoder::with_sink(data, params, options, ())`.
     ///
     /// # Errors
     ///
-    /// [`Refused`], as [`Decoder::with_sink`].
+    /// Returns [`Refused`], as [`Decoder::with_sink`].
     pub fn new(data: &'d [u8], params: &Params, options: &Options) -> Result<Decoder<'d>, Refused> {
         Decoder::with_sink(data, params, options, ())
     }
 
-    /// A decoder of `data` reusing `scratch`'s internal row buffers and giving
-    /// no fault to anyone: [`Decoder::with_sink_and_scratch`] given `()`.
-    /// Equivalent to [`Scratch::decoder`].
+    /// Creates a streaming decoder reusing `scratch`'s internal row buffers
+    /// with no fault sink (`()`). Equivalent to [`Scratch::decoder`].
     ///
     /// # Errors
     ///
-    /// [`Refused`], as [`Decoder::with_sink`], leaving `scratch` unchanged.
+    /// Returns [`Refused`], as [`Decoder::with_sink`], leaving `scratch`
+    /// unchanged.
     pub fn with_scratch(
         data: &'d [u8],
         params: &Params,
@@ -1139,27 +1058,22 @@ fn validate_decoder(
 }
 
 impl<'d, S: Sink> Decoder<'d, S> {
-    /// A decoder of `data` as `params` say, under `options`' caps, that
-    /// gives each fault to `sink` as it's met. Nothing is read yet. `data`
-    /// may run on into bytes that aren't its own; where damaged rows are
-    /// tolerated, [`Options::damaged_rows`] says what those can change.
+    /// Creates a streaming decoder for `data` delivering faults to `sink`
+    /// (owned or `&mut S`).
     ///
-    /// The sink is the decoder's from here: [`Decoder::sink`] looks at it
-    /// between rows and [`Decoder::finish_with_sink`] gives it back, or it's
-    /// given as `&mut` of a sink the caller keeps.
-    ///
-    /// It allocates its two rows' changes here, each with room for 4,092
-    /// changes (16 KiB), or for a row's every pixel where that's fewer, or
-    /// for what [`Limits::working`] allows where that's fewer again.
+    /// Allocates two internal row buffers up front capped at
+    /// `min(columns, 4092, limits.working / 8)` entries each. Nothing is read
+    /// from `data` until [`Decoder::next_row`] is called. Inspect `sink`
+    /// mid-stream via [`Decoder::sink`] or reclaim it via
+    /// [`Decoder::finish_with_sink`].
     ///
     /// # Errors
     ///
-    /// [`Refused::Columns`] for no columns, and [`Refused::Input`] for data
-    /// whose bits a `u64` can't count; then, under [`Reading::Pdfium`],
-    /// [`Refused::Pdfium`] for no row count stated or more than
-    /// [`PDFIUM_MAX_DIMENSION`](crate::pdf::PDFIUM_MAX_DIMENSION) columns: each
-    /// before anything is read or allocated. [`Refused::Format`] is for
-    /// parameters it doesn't read, and none is refused that way today.
+    /// Checked before reading or allocating:
+    /// - [`Refused::Columns`] if `params.columns == 0`.
+    /// - [`Refused::Input`] if `data.len() > 2^61 - 17`.
+    /// - [`Refused::Pdfium`] under [`Reading::Pdfium`] if `params.rows` is
+    ///   `None` or `params.columns > PDFIUM_MAX_DIMENSION`.
     pub fn with_sink(
         data: &'d [u8],
         params: &Params,
@@ -1245,19 +1159,14 @@ impl<'d, S: Sink> Decoder<'d, S> {
         }
     }
 
-    /// The next row, or `None` once decoding has ended
-    /// ([`Decoder::finish`] says why). The row borrows the decoder until the
-    /// next is asked for.
+    /// Decodes and returns the next [`Row`], or `None` once decoding has
+    /// ended (call [`Decoder::finish`] to inspect [`Decoded::end`]).
     ///
-    /// After the last row stated, the call that gives `None` is the one
-    /// that reads what follows it where that's the block's own
-    /// ([`Params::rows`]): the end-of-block pattern where it's promised, and
-    /// in Group 3 the last row's own end-of-line code. So a decoder finished
-    /// before it is [`End::Unfinished`], its bits read to the last row's
-    /// last code. Under [`Reading::Pdfium`] nothing is left to read then, as
-    /// what follows a row is read with it: the decode has ended once the
-    /// last row stated is given ([`End::Rows`]), and a decoder finished
-    /// there is finished whole.
+    /// Under [`Reading::Strict`] and [`Reading::Tiff`], drive `next_row`
+    /// until it returns `None` so trailing EOB/EOL framing after the final
+    /// stated row is consumed; calling `finish` before `None` yields
+    /// [`End::Unfinished`]. Under [`Reading::Pdfium`], delivering the last
+    /// stated row completes decoding immediately ([`End::Rows`]).
     pub fn next_row(&mut self) -> Option<Row<'_>> {
         if !self.advance() {
             return None;
@@ -1271,18 +1180,14 @@ impl<'d, S: Sink> Decoder<'d, S> {
         })
     }
 
-    /// The rows given so far.
+    /// Number of rows yielded so far.
     #[must_use]
     pub fn rows(&self) -> u32 {
         self.rows
     }
 
-    /// The bits of the data read so far, as [`Decoded::read`] counts them,
-    /// before it rounds them up to a byte: after a row, to the last bit of
-    /// its last code, whatever was looked at ahead; after a replacement for
-    /// a damaged row ([`Options::damaged_rows`]), to the last bit of the
-    /// end-of-line code that ends it. Under [`Reading::Pdfium`], after a
-    /// row, to the last bit read with it, and never past the data's end.
+    /// Exact number of input bits consumed so far (before [`Decoded::read`]
+    /// rounds up to whole bytes), excluding unread lookahead bits.
     #[must_use]
     pub fn bits_read(&self) -> u64 {
         self.read
@@ -1313,24 +1218,22 @@ impl<'d, S: Sink> Decoder<'d, S> {
         self.no_code_ahead
     }
 
-    /// The sink it was given, with the faults given to it so far.
+    /// Borrows the fault sink with all faults recorded so far.
     #[must_use]
     pub fn sink(&self) -> &S {
         &self.sink
     }
 
-    /// What the decode came to; [`End::Unfinished`] where it hadn't ended:
-    /// under [`Reading::Strict`] and [`Reading::Tiff`] a decode ends at the
-    /// call that gives no row ([`Decoder::next_row`]), and under
-    /// [`Reading::Pdfium`] at that call or with the last row stated, whichever
-    /// is first. The sink goes with the decoder: [`Decoder::finish_with_sink`]
-    /// gives it back.
+    /// Consumes the decoder and returns the [`Decoded`] summary (dropping the
+    /// fault sink; use [`Decoder::finish_with_sink`] to recover it).
+    ///
+    /// Returns [`End::Unfinished`] if decoding has not yet ended.
     pub fn finish(self) -> Decoded {
         self.finish_with_sink().0
     }
 
-    /// What the decode came to, as [`Decoder::finish`] gives it, and the
-    /// sink it was given, with every fault it took.
+    /// Consumes the decoder and returns both the [`Decoded`] summary and the
+    /// fault sink.
     pub fn finish_with_sink(self) -> (Decoded, S) {
         let end = match self.end {
             Some(end) => end,
@@ -1651,11 +1554,14 @@ fn end_of_line_in_32(reader: &mut Reader<'_>) -> bool {
     true
 }
 
-/// A row a [`Decoder`] gave, borrowed from it until the next is asked for:
-/// its pixels painted into the caller's buffer, in the decoder's polarity.
+/// One decoded row borrowed from a [`Decoder`] until the next
+/// [`Decoder::next_row`] call.
 ///
-/// `Debug` prints its index, its bytes' count and whether it's a
-/// replacement, never a pixel.
+/// Paint into a caller buffer with [`Row::paint`], append to a `Vec<u8>` with
+/// [`Row::append_to`], or transcode straight into an [`Encoder`](crate::Encoder)
+/// via [`Encoder::push_row`](crate::Encoder::push_row) without painting.
+/// `Debug` prints row index, stride, and replacement flag without exposing
+/// pixels.
 #[derive(Clone, Copy)]
 pub struct Row<'r> {
     pub(crate) line: &'r Line,
@@ -1666,45 +1572,41 @@ pub struct Row<'r> {
 }
 
 impl<'r> Row<'r> {
-    /// Which row of the data it is, from 0.
+    /// Zero-based index of this row in the stream.
     #[must_use]
     pub fn index(&self) -> u32 {
         self.index
     }
 
-    /// The width of this row in pixels ([`Params::columns`]).
+    /// Row width in pixels ([`Params::columns`]).
     #[must_use]
     pub fn columns(&self) -> u32 {
         self.columns
     }
 
-    /// Whether it stands in for a damaged row, where damaged rows are
-    /// tolerated ([`Options::damaged_rows`]): its pixels follow
-    /// [`Options::damaged_row_policy`] (by default the row before it, or white;
-    /// or the partial prefix under [`Replacement::KeepPartial`]), and a caller
-    /// may put something else there. Its fault and [`FaultKind::Replaced`]
-    /// were said. Never under [`Reading::Pdfium`], which gives each row as
-    /// painted.
+    /// Returns `true` if this row is a replacement for a damaged Group 3 row
+    /// under [`Options::damaged_rows`] (pixels follow
+    /// [`Options::damaged_row_policy`]). Always `false` when
+    /// `damaged_rows == 0` or under [`Reading::Pdfium`].
     #[must_use]
     pub fn is_replacement(&self) -> bool {
         self.replacement
     }
 
-    /// The bytes [`Row::paint`] writes: [`Params::stride`].
+    /// Byte length written by [`Row::paint`] (`columns.div_ceil(8)`).
     #[must_use]
     pub fn stride(&self) -> usize {
         (self.columns as usize).div_ceil(8)
     }
 
-    /// The row's pixels written over `row`, a buffer of [`Row::stride`]
-    /// bytes, as [`decode`] gives them: black the bit value the polarity
-    /// says, the bits past the width 0. Each byte is written once, whatever
-    /// it held: the buffer needn't be cleared first.
+    /// Paints this row's packed 1-bit pixels into `row` (exact length
+    /// [`Row::stride`]), overwriting every byte (no pre-zeroing required) and
+    /// zeroing unused trailing bits past `columns`.
     ///
     /// # Errors
     ///
-    /// [`WrongLength`] where `row` isn't [`Row::stride`] bytes, and then
-    /// nothing is written.
+    /// Returns [`WrongLength`] without modifying `row` if
+    /// `row.len() != self.stride()`.
     pub fn paint(&self, row: &mut [u8]) -> Result<(), WrongLength> {
         let expected = self.stride();
         if row.len() != expected {
@@ -1717,7 +1619,7 @@ impl<'r> Row<'r> {
         Ok(())
     }
 
-    /// The row's pixels appended to `out`, as [`Row::paint`] writes them.
+    /// Appends this row's packed 1-bit pixels to `out`.
     pub fn append_to(&self, out: &mut Vec<u8>) {
         let at = out.len();
         out.resize(at + self.stride(), 0);
@@ -1745,201 +1647,148 @@ impl fmt::Debug for Row<'_> {
     }
 }
 
-/// A buffer given to [`Row::paint`] that isn't a row's bytes.
+/// Error returned by [`Row::paint`] when the destination slice length does not
+/// match [`Row::stride`].
 ///
-/// Exhaustive on purpose: two lengths, built by a literal and compared by
-/// `==`.
+/// Exhaustive on purpose: two lengths, directly constructible and comparable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[error("{actual} bytes given for a row of {expected}")]
 pub struct WrongLength {
-    /// A row's bytes ([`Row::stride`]).
+    /// Required row buffer length ([`Row::stride`]).
     pub expected: usize,
-    /// The bytes given.
+    /// Provided buffer length.
     pub actual: usize,
 }
 
-/// What's wrong with coded data. The first seven kinds are damage a row
-/// can't be read past, and each ends the decode it's met in, of any
-/// coding: the rows end with the last whole row before the fault, as ISO
-/// 32000-2 has a filter correct nothing (7.4.6), and the row it's met in
-/// isn't given, its pixels being a guess. But where damaged rows are
-/// tolerated ([`Options::damaged_rows`], Group 3 alone), the exception
-/// 7.4.6 makes, one is followed at once by [`Replaced`](FaultKind::Replaced)
-/// of its row, and the decode goes on. The rest end nothing: the pixels, or
-/// where the block ends, are determined all the same. Two are met only in a
-/// row coded against the row above, [`Pass`](FaultKind::Pass) and
-/// [`Backwards`](FaultKind::Backwards); two only in Group 3's framing,
-/// [`FirstRow`](FaultKind::FirstRow) and
-/// [`RepeatedEndOfLine`](FaultKind::RepeatedEndOfLine); and one only under
-/// the damaged-row rule, [`Replaced`](FaultKind::Replaced).
+/// Kind of bitstream anomaly reported via [`Fault`] and [`Sink`].
 ///
-/// Whether a fault ended a decode is the decode's to say, not the kind's:
-/// it's the one in [`End::Fault`], and the last its sink was given.
-///
-/// That's the strict reading's ([`Reading::Strict`]). Under PDFium's
-/// ([`Reading::Pdfium`]) no fault ends a decode: where a row can't be read
-/// past, the row ends there, is given as painted so far, and what follows
-/// is read as the next. It notes faults by the strict reading's names for
-/// the same bits, each said below where its meaning there differs:
-/// [`Code`](FaultKind::Code), [`ShortRow`](FaultKind::ShortRow),
-/// [`Truncated`](FaultKind::Truncated), [`Overrun`](FaultKind::Overrun),
-/// [`Backwards`](FaultKind::Backwards), [`ZeroRun`](FaultKind::ZeroRun),
-/// [`Pass`](FaultKind::Pass), [`Extension`](FaultKind::Extension),
-/// [`Uncompressed`](FaultKind::Uncompressed), [`Fill`](FaultKind::Fill) and
-/// [`MissingRows`](FaultKind::MissingRows); and nothing it doesn't look at:
-/// a code promised and missing, a pattern, the mixed coding's cadence, a
-/// first row tagged 0, a run of no pixels in a horizontal pair.
-///
-/// `#[non_exhaustive]`, so that a kind it gains breaks no caller.
+/// - **Row-ending faults (7):** [`Code`](FaultKind::Code),
+///   [`Uncompressed`](FaultKind::Uncompressed),
+///   [`Extension`](FaultKind::Extension), [`Overrun`](FaultKind::Overrun),
+///   [`Backwards`](FaultKind::Backwards), [`Truncated`](FaultKind::Truncated),
+///   and [`ShortRow`](FaultKind::ShortRow). Under [`Reading::Strict`] and
+///   [`Reading::Tiff`], these abort decoding with [`End::Fault`] (leaving the
+///   failing row unemitted), unless Group 3 damaged-row recovery
+///   ([`Options::damaged_rows`]) replaces the row and emits
+///   [`Replaced`](FaultKind::Replaced).
+/// - **Non-fatal faults:** all other variants leave pixel output well-defined
+///   and allow decoding to continue. Whether a fault ended the decode is
+///   always recorded in [`Decoded::end`].
+/// - **By reading:**
+///   - [`Reading::Tiff`] matches `Strict`, except Compression 2 rejects
+///     row-start EOL/RTC as [`ShortRow`](FaultKind::ShortRow) and ignores
+///     non-zero pad bits (no [`Fill`](FaultKind::Fill)).
+///   - [`Reading::Pdfium`] never aborts on a fault—it emits partial rows as
+///     painted and continues, reporting only the conditions PDFium inspects
+///     (`Code`, `ShortRow`, `Truncated`, `Overrun`, `Backwards`, `ZeroRun`,
+///     `Pass`, `Extension`, `Uncompressed`, `Fill`, `MissingRows`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum FaultKind {
-    /// Bits that are no code word: seven to ten zeros then a one where a
-    /// mode code is to begin, nine or ten where a run's code is, in a
-    /// horizontal pair or a row coded alone. Under [`Reading::Pdfium`],
-    /// seven zeros where a mode code is, or eight where a run's code is,
-    /// fewer than eleven: twelve bits are taken, thirteen for a black run,
-    /// and the row ends; in a row coded alone, the bits through the next
-    /// one too.
+    /// Unrecognized Huffman code word (7–10 zeros + `1` where a mode code is
+    /// expected, or 9–10 zeros + `1` where a run code is expected).
+    ///
+    /// Under [`Reading::Pdfium`], consumes 12 bits (13 for a black run, plus
+    /// through the next `1` in 1D) and ends the current row.
     #[error("bits that are no code word")]
     Code,
-    /// The entrance to uncompressed mode, an extension code whose three
-    /// bits are 111 (T.6, 2.3.1 and 2.4.1.3; T.4, Table 4), where a mode
-    /// code or a run's code is to begin: the two-dimensional prefix where a
-    /// mode code is, and the one-dimensional where a run's code is, in a
-    /// horizontal pair or a row coded alone. This crate doesn't decode that
-    /// mode. Under [`Reading::Pdfium`], the two-dimensional prefix alone:
-    /// it and its three bits are taken, and the row goes on.
+    /// Entrance to ITU-T T.4/T.6 uncompressed mode (extension prefix followed
+    /// by `111`). This crate recognizes and reports uncompressed mode rather
+    /// than decoding it.
+    ///
+    /// Under [`Reading::Pdfium`], reported for the 2D extension prefix only
+    /// (consumes the prefix + 3 bits and continues the row).
     #[error("the entrance to uncompressed mode, which isn't decoded")]
     Uncompressed,
-    /// Any other extension code (T.6, 2.4.1.3; T.4, Table 4), whose meaning
-    /// the Recommendations leave undefined. And where damaged rows are
-    /// tolerated ([`Options::damaged_rows`]), a replaced row's
-    /// one-dimensional prefix after a code word that ends in three zeros,
-    /// the two the end-of-line code its end was found at (T.4, Table 4,
-    /// note 4), whatever bits follow it: they're the next row's, or past
-    /// the block, and a row's fault is named by its own bits. Under
-    /// [`Reading::Pdfium`], the two-dimensional prefix alone, as
-    /// [`Uncompressed`](FaultKind::Uncompressed) is, and the row goes on;
-    /// the one-dimensional one is a run's lookup that finds no code
-    /// ([`Code`](FaultKind::Code)).
+    /// Undefined T.4/T.6 extension code (extension prefix followed by bits
+    /// other than `111`).
+    ///
+    /// When [`Options::damaged_rows`] > `0`, a 1D extension prefix whose 3
+    /// trailing zeros coalesce into the terminating EOL (T.4 Table 4 note 4)
+    /// is reported as `Extension` regardless of bits after that EOL. Under
+    /// [`Reading::Pdfium`], reported for the 2D prefix only (the 1D prefix
+    /// fails as [`Code`](FaultKind::Code)).
     #[error("an extension code")]
     Extension,
-    /// A change past the row's width: a vertical code's, or a run's whose
-    /// sum passes what's left of the row. And where damaged rows are
-    /// tolerated ([`Options::damaged_rows`]), under which a row is what
-    /// lies between two end-of-line codes where the data has lines, codes
-    /// after a row whole at the width before the next code: a line longer
-    /// than a row, at the first bit after the row's last code. Under
-    /// [`Reading::Pdfium`], a run's sum past the width, which ends the row
-    /// at the code that passes; a run's end past it, which ends the row as
-    /// read, at the run's last code, once in a horizontal pair; or a
-    /// vertical code's, which ends the row, a black run open at a0 painted
-    /// to the width.
+    /// Decoded run or vertical mode stepped past `Params::columns` (or, under
+    /// Group 3 damaged-row recovery in EOL-framed data, extra code bits
+    /// appeared after a full-width row before the next EOL).
+    ///
+    /// Under [`Reading::Pdfium`], ends the current row (painting an open black
+    /// run to the row edge on vertical overrun).
     #[error("a change past the row's end")]
     Overrun,
-    /// A change left of the one before it, or left of the row's start: a
-    /// vertical code's. Under [`Reading::Pdfium`] it ends the row there, a
-    /// black run open at a0 painted to a0.
+    /// A 2D vertical code stepped left of the previous change or left of
+    /// column `0`. Under [`Reading::Pdfium`], ends the row at `a0`.
     #[error("a change left of the one before it")]
     Backwards,
-    /// The data ends inside a row, or inside a code. Under
-    /// [`Reading::Pdfium`] the row is given as painted to there.
+    /// Input ended mid-row or mid-code. Under [`Reading::Pdfium`], emits the
+    /// row as painted up to EOF.
     #[error("the data ends inside a row")]
     Truncated,
-    /// An end-of-line code, eleven zeros or more then a one, inside a row:
-    /// in Group 3's mixed coding, one where a row tagged as coded against
-    /// the row above is to begin among them, an empty row; and under
-    /// [`Reading::Tiff`] in Compression 2 (`Coding::Group3`, `!end_of_line`,
-    /// `Align::RowStart`), an EOL or RTC code appearing at row start as well.
-    /// Under [`Reading::Pdfium`], eleven zeros where a mode code or a run's
-    /// code is to begin, taken as [`Code`](FaultKind::Code)'s bits are.
+    /// An EOL code (11+ zeros + `1`) appeared before the row reached
+    /// `Params::columns` (also emitted for an empty 2D-tagged Group 3 row, and
+    /// under [`Reading::Tiff`] Compression 2 for an EOL/RTC at row start).
     #[error("an end-of-line code inside a row")]
     ShortRow,
-    /// Bits that aren't zeros where a row is to start on a byte: before a
-    /// row, which is read from the byte all the same, as ISO 32000-2 has
-    /// the filter skip to it (7.4.6, Table 11), and after the last row
-    /// stated, where a promised end-of-block pattern is looked for from
-    /// the byte. In Group 3, where the data has end-of-line codes, zeros
-    /// before a code are its fill and aren't skipped: the pad is skipped,
-    /// and said, only where no code is next. Under [`Reading::Tiff`] in
-    /// Compression 2 (`Coding::Group3`, `!end_of_line`, `Align::RowStart`),
-    /// non-zero row-end pad bits are ignored per TIFF 6.0 section 10 and do
-    /// not emit `Fill`. Under [`Reading::Pdfium`], after a row: the bits to
-    /// the byte, which aren't taken, and no row is put on a byte again; said
-    /// once, in the row before them.
+    /// Non-zero padding bits before a byte-aligned row ([`Align::RowStart`])
+    /// or before a trailing EOB.
+    ///
+    /// Not emitted under [`Reading::Tiff`] Compression 2 (pad bits ignored per
+    /// TIFF 6.0 §10). Under [`Reading::Pdfium`], emitted once when non-zero
+    /// post-row padding disables byte alignment for the rest of the stream.
     #[error("bits before an aligned row that aren't zeros")]
     Fill,
-    /// A pass code with nothing to pass: no change, or one alone, right of
-    /// a0 on the row above. The row ends there, in a0's color: under
-    /// [`Reading::Pdfium`] too.
+    /// A 2D pass mode had fewer than two changing elements remaining to the
+    /// right of `a0` on the reference row. Ends the row in `a0`'s color under
+    /// all readings.
     #[error("a pass code with nothing to pass")]
     Pass,
-    /// A run of no pixels where none belongs: anywhere but a row's first
-    /// white run and the second run of a horizontal pair that ends the
-    /// row, a vertical code that lands on a0 among them. It cancels the
-    /// change before it where that's on the same pixel, and is a change of
-    /// its own where not (after a pass). Under [`Reading::Pdfium`], a
-    /// vertical code on a0 alone, which ends the row there: a black run
-    /// that opened on a0 is none.
+    /// Unexpected zero-length run (anywhere other than a row's opening white
+    /// run or the second run of a row-ending horizontal pair). Under
+    /// [`Reading::Pdfium`], emitted only for a vertical code landing on `a0`
+    /// (which ends the row).
     #[error("a run of no pixels")]
     ZeroRun,
-    /// No end-of-line code between two rows where the parameters promise
-    /// them.
+    /// Missing EOL between rows when `Params::end_of_line` is `true`.
     #[error("no end-of-line code between rows")]
     NoEndOfLine,
-    /// Fewer rows than stated: the data ended between rows before them, or
-    /// an end-of-block pattern did. Under [`Reading::Pdfium`], at the data's
-    /// end.
+    /// Stream ended (at EOF or EOB) with fewer rows than `Params::rows`.
     #[error("fewer rows than stated")]
     MissingRows,
-    /// No end-of-block pattern where the parameters promise one: the data
-    /// ends after the rows stated or, with no count stated, between rows.
+    /// Stream ended without an EOB when `Params::end_of_block` is `true`.
     #[error("no end-of-block pattern after the rows")]
     NoEndOfBlock,
-    /// Data after the rows stated where the parameters promise the
-    /// end-of-block pattern, and the pattern isn't next, each of its codes
-    /// within 32 bits: after the codes short of it that were read, in
-    /// Group 3. None of it is read.
+    /// Non-EOB bits followed the final stated row when `Params::end_of_block`
+    /// is `true` (not consumed).
     #[error("data after the rows other than the end-of-block pattern")]
     DataAfterRows,
-    /// An end-of-block pattern where the parameters promise none. It ends
-    /// the data all the same.
+    /// An EOB pattern appeared when `Params::end_of_block` is `false` (still
+    /// ends decoding cleanly).
     #[error("an end-of-block pattern that wasn't promised")]
     StrayEndOfBlock,
-    /// In Group 3's mixed coding, the first row tagged as coded against the
-    /// row above it, where T.4 has the tag before it say a row coded alone
-    /// (4.2.2). It's read against a white row, as T.6 has above a page's
-    /// first row (2.2.1), so its pixels are determined.
+    /// In Group 3 mixed coding, row `0` had tag `0` (2D) instead of `1` (1D);
+    /// decoded against an all-white reference row.
     #[error("the first row coded against a row above it")]
     FirstRow,
-    /// In Group 3, two to five end-of-line codes one after another, where
-    /// six are the end-of-block pattern, T.4's return to control (4.1.4,
-    /// 4.2.4): they're no pattern, and end nothing. They're read as codes
-    /// that repeat, and the rows after them decode; where the data or the
-    /// rows stated end after them, a promised pattern is said to be missing
-    /// too. So a line with no data, two codes one after another, is no row,
-    /// where damaged rows are tolerated too. At the first code's bit.
-    ///
-    /// Its one field is all there is to it, and it isn't
-    /// `#[non_exhaustive]`: it's built by a literal and compared by `==`,
-    /// as the [`Fault`] that holds it is.
+    /// In Group 3, 2 to 5 consecutive EOLs appeared (fewer than the 6 required
+    /// for RTC). Decoding treats them as empty framing and continues with
+    /// subsequent rows.
     #[error(
         "{codes} end-of-line codes one after another, short of the six of an end-of-block pattern"
     )]
     RepeatedEndOfLine {
-        /// How many: 2 to 5.
+        /// Count of consecutive EOLs (`2..=5`).
         codes: u8,
     },
-    /// Where damaged rows are tolerated ([`Options::damaged_rows`]), the
-    /// damaged row the fault just before this names, replaced according to
-    /// [`Options::damaged_row_policy`] (by default the row before it if sound
-    /// else white; [`Row::is_replacement`]). At the first bit of the
-    /// end-of-line code its end was found at, where reading went on: that
-    /// can be up to three bits before the code its fault names, where that
-    /// code began inside the end-of-line code, a code that ends in zeros
-    /// before more of them (T.4, Table 4, note 4).
-    #[error("a damaged row given as the row before it, or as a white row")]
+    /// A damaged Group 3 row (named by the immediately preceding fault) was
+    /// replaced according to [`Options::damaged_row_policy`]
+    /// ([`Row::is_replacement`]).
+    ///
+    /// Reported at the first bit of the resynchronizing EOL (which may be up
+    /// to 3 bits earlier than the preceding fault when a code's trailing zeros
+    /// merged into that EOL).
+    #[error("a damaged row was replaced")]
     Replaced,
 }
 
@@ -1962,61 +1811,95 @@ pub(crate) const fn damage(kind: FaultKind) -> bool {
     )
 }
 
-/// A fault in coded data: what's wrong, and where.
+/// Bitstream fault recorded during decoding: kind, row index, and bit offset.
 ///
-/// Exhaustive on purpose: built by a literal and compared by `==`.
+/// Exhaustive on purpose: directly constructible and comparable with `==`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[error("{kind}, in row {row} at bit {bit}")]
 pub struct Fault {
-    /// What's wrong.
+    /// Kind of anomaly encountered.
     pub kind: FaultKind,
-    /// The row it was met in, from 0: also how many rows were given before
-    /// it, each whole but under [`Reading::Pdfium`].
+    /// Zero-based row index where the fault occurred (equal to the number of
+    /// rows yielded before it).
     pub row: u32,
-    /// The bit of the data its code begins at, from 0; for
-    /// [`Truncated`](FaultKind::Truncated), the data's end. A fault of what
-    /// comes between rows is at the bit where the next row, or the
-    /// end-of-block pattern, would begin, or where the data ends;
-    /// [`Fill`](FaultKind::Fill) is at the first bit skipped, or not
-    /// taken;
-    /// [`RepeatedEndOfLine`](FaultKind::RepeatedEndOfLine) at the first of
-    /// its codes, where the zeros before its one begin;
-    /// [`FirstRow`](FaultKind::FirstRow) at the row's tag bit; and
-    /// [`Replaced`](FaultKind::Replaced) at the first bit of the
-    /// end-of-line code its row's end was found at, so that faults are in
-    /// the order met, by row, and by bit within a row but for that one.
+    /// Zero-based bit offset in the input slice:
+    /// - For code/run faults: start bit of the offending code word.
+    /// - For [`FaultKind::Truncated`]: total bit length of the input.
+    /// - For inter-row faults: start bit of the next row / EOB / EOF.
+    /// - For [`FaultKind::Fill`]: first non-zero pad bit.
+    /// - For [`FaultKind::RepeatedEndOfLine`]: first bit of the first EOL.
+    /// - For [`FaultKind::FirstRow`]: the row's tag bit.
+    /// - For [`FaultKind::Replaced`]: first bit of the resynchronizing EOL.
     pub bit: u64,
 }
 
 impl Fault {
-    /// The byte of the data its code begins in; for a fault at the data's
-    /// end, the data's length.
+    /// Byte offset containing [`Fault::bit`] (`(self.bit / 8) as usize`, or
+    /// `data.len()` at EOF).
     #[must_use]
     pub const fn byte(&self) -> usize {
         (self.bit / 8) as usize
     }
 }
 
-/// What a decoder gives each fault to, as it's met and in order.
+/// Receiver for bitstream [`Fault`]s delivered in order as decoding proceeds.
 ///
-/// A sink that doesn't [want](Sink::wants) faults is given none, and the
-/// decoder skips the work that only finds a fault or works out its place;
-/// the rows decoded, and how decoding ends, are the same whatever the sink.
-/// `()` is that sink. `&mut S` forwards to `S`. An `Option<Fault>` keeps
-/// the first fault given and wants none after it; a `Vec<Fault>` keeps
-/// every one, in order.
+/// Built-in implementations:
+/// - `()`: discards all faults (`wants() == false`), letting the decoder skip
+///   fault-only work.
+/// - `Option<Fault>`: keeps only the first fault in O(1) space (`wants()`
+///   becomes `false` afterwards).
+/// - `Vec<Fault>`: collects every fault without bound (**do not use on
+///   untrusted input**—a crafted stream can trigger up to 1 fault per bit).
+/// - `&mut S`: forwards to any `S: Sink + ?Sized`.
+///
+/// Decoded pixels and [`Decoded`] are identical regardless of the sink used.
+///
+/// # Example (bounded custom sink for untrusted input)
+///
+/// ```
+/// use ccitt::{Fault, Options, Params, Polarity, Sink, decode_into_with};
+///
+/// struct FirstN {
+///     faults: Vec<Fault>,
+///     max: usize,
+/// }
+///
+/// impl Sink for FirstN {
+///     fn fault(&mut self, fault: Fault) {
+///         if self.faults.len() < self.max {
+///             self.faults.push(fault);
+///         }
+///     }
+///
+///     // Once full, returning `false` lets the decoder skip fault-only work.
+///     fn wants(&self) -> bool {
+///         self.faults.len() < self.max
+///     }
+/// }
+///
+/// let coded = [0x97, 0x67, 0x9e, 0x80, 0x08, 0x00, 0x80];
+/// let params = Params::group4(16, Polarity::BlackIs1).with_rows(3);
+/// let mut sink = FirstN { faults: Vec::new(), max: 8 };
+/// let mut out = Vec::new();
+/// let done = decode_into_with(&coded, &params, &Options::DEFAULT, &mut out, &mut sink).unwrap();
+/// assert_eq!(done.rows, 2);
+/// assert_eq!(sink.faults.len(), 1);
+/// ```
 pub trait Sink {
-    /// Takes `fault`.
+    /// Records one `fault`.
     fn fault(&mut self, fault: Fault);
 
-    /// Whether the sink wants faults: true unless it says otherwise.
+    /// Returns `true` if this sink still wants faults (default: `true`).
+    /// Returning `false` allows the decoder to skip fault-only bookkeeping.
     #[must_use]
     fn wants(&self) -> bool {
         true
     }
 }
 
-/// Takes no fault and wants none, so that a decoder does no work for them.
+/// Discards all faults (`wants() == false`) so the decoder skips fault-only
+/// work.
 impl Sink for () {
     #[inline]
     fn fault(&mut self, _: Fault) {}
@@ -2039,10 +1922,8 @@ impl<S: Sink + ?Sized> Sink for &mut S {
     }
 }
 
-/// Keeps the first fault given, and wants none after it, so that a decoder
-/// skips the work for the rest: 16 bytes, whatever the data holds. With
-/// [`Decoded::is_complete`], `None` after a decode is what [`decode`] asks:
-/// every row came and no fault was met.
+/// Keeps only the first fault in O(1) space (16 bytes) and sets
+/// `wants() == false` afterwards.
 impl Sink for Option<Fault> {
     #[inline]
     fn fault(&mut self, fault: Fault) {
@@ -2057,19 +1938,12 @@ impl Sink for Option<Fault> {
     }
 }
 
-/// Keeps each fault given, in the order met: for data that's trusted, or
-/// short. Every fault is given and no cap bounds them, so this grows with
-/// the faults in the data, 16 bytes for each, and data can be made to hold
-/// one for each bit read (128 bytes of faults for a byte of data): where
-/// end-of-line codes are promised and none is there, every row after the
-/// first is a fault, and a white row is one bit in Group 4 (two in Group
-/// 3's mixed coding, a tag and a `V(0)`). Where damaged rows are tolerated
-/// ([`Options::damaged_rows`]) each replaced row is two faults, its own
-/// and [`FaultKind::Replaced`], and 13 bits at the least (in the mixed
-/// coding an end-of-line code and a tag of 0, then the next code where the
-/// row should begin), so under 20 bytes of faults a byte. A caller who
-/// wants a bound keeps the first alone (`Option<Fault>`) or, say, the
-/// first of each kind, in a sink of its own.
+/// Collects every fault in order without bound (16 bytes per fault).
+///
+/// **Hazard:** On untrusted input, a crafted stream (for example, missing EOLs
+/// on 1-bit white rows) can emit up to 1 fault per input bit (128 bytes of
+/// `Fault`s per input byte). Use `()`, `Option<Fault>`, or a bounded custom
+/// [`Sink`] when decoding untrusted data.
 impl Sink for Vec<Fault> {
     #[inline]
     fn fault(&mut self, fault: Fault) {
@@ -2157,11 +2031,7 @@ pub(crate) mod tests {
             false,
             "2 end-of-line codes one after another, short of the six of an end-of-block pattern",
         ),
-        (
-            FaultKind::Replaced,
-            false,
-            "a damaged row given as the row before it, or as a white row",
-        ),
+        (FaultKind::Replaced, false, "a damaged row was replaced"),
     ];
 
     #[test]
@@ -3412,7 +3282,7 @@ pub(crate) mod tests {
     fn every_message_says_the_whole_of_it() {
         for (refused, message) in [
             (Refused::Columns, "a row has no pixels"),
-            (Refused::Format, "parameters the decoder doesn't read"),
+            (Refused::Format, "unsupported CCITT format parameters"),
             (Refused::Input, "more data than its bits can be counted"),
             (Refused::Pdfium, "parameters PDFium makes no decoder of"),
         ] {

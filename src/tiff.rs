@@ -646,12 +646,17 @@ impl TiffParams {
         })
     }
 
-    /// Default decoding [`Options`] for TIFF strips: [`Limits::DEFAULT`](crate::Limits::DEFAULT)
-    /// under [`Reading::Tiff`].
+    /// Default decoding [`Options`] for TIFF strips:
+    /// [`Limits::DEFAULT`](crate::Limits::DEFAULT) (256 MiB output cap) under
+    /// [`Reading::Tiff`].
     ///
-    /// Callers who want Class F damaged-row recovery or custom limits can
-    /// chain [`Options::with_damaged_rows`], [`Options::with_damaged_row_policy`],
-    /// or [`Options::new`] with [`Reading::Tiff`].
+    /// Note that this does not automatically fit [`Limits::output`](crate::Limits::output)
+    /// to `self.rows`; callers decoding untrusted strips or strips larger than
+    /// 256 MiB should size limits explicitly with
+    /// `Options::for_params(&params).with_reading(Reading::Tiff)`.
+    ///
+    /// For Class F damaged-row recovery, chain [`Options::with_damaged_rows`]
+    /// and [`Options::with_damaged_row_policy`].
     #[must_use]
     pub const fn to_options(&self) -> Options {
         let _ = self;

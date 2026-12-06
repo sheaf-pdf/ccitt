@@ -40,7 +40,7 @@
 //! | Decode into a caller buffer, tolerating or inspecting faults | [`decode_into`], [`decode_into_with`] |
 //! | Count rows / find stream end without painting pixels | [`scan`], [`scan_with`] |
 //! | Stream one decoded [`Row`] at a time | [`Decoder`] ([`Decoder::next_row`], [`Row::paint`]) |
-//! | Reuse row buffers across TIFF strips or tiles (0 allocs after strip 0) | [`Scratch`] (`encode`, `encoder`, `decode_into`, `decoder`, `scan`) |
+//! | Reuse row buffers across TIFF strips or tiles (0 allocs after strip 0) | [`Scratch`] (`encode`, `encoder`, `decode`, `decode_into`, `decoder`, `scan`) |
 //! | Transcode decoded rows straight into an encoder without painting | [`Encoder::push_row`] |
 //! | Map TIFF tags (`Compression`, `FillOrder`, `T4Options`, `T6Options`) | [`tiff::TiffParams`] |
 //! | Map PDF `/CCITTFaxDecode` `/DecodeParms` (strict or PDFium) | [`pdf::DecodeParms`] |
@@ -52,8 +52,8 @@
 //! ([`Params::stride`]). Unused trailing bits past [`Params::columns`] are
 //! ignored by the encoder and written as `0` by the decoder.
 //!
-//! [`Polarity`] is always explicit (`Polarity::BlackIs1` or
-//! `Polarity::WhiteIs1`) because CCITT streams themselves carry white and
+//! [`Polarity`] is always explicit ([`Polarity::BlackIs1`] or
+//! [`Polarity::WhiteIs1`]) because CCITT streams themselves carry white and
 //! black run colors, not bit polarity.
 //!
 //! # Untrusted Input and Readings

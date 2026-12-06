@@ -51,28 +51,26 @@
 
 use crate::{Align, BitOrder, Coding, Params, Polarity, Refused};
 
-/// The most columns and the most rows PDFium's fax decoder takes, as of
-/// chromium/8152. [`DecodeParms::pdfium_params`] and
-/// [`DecodeParms::pdfium_inline_params`] hold its rule for the decoder PDFium
-/// makes: its columns are an image's `/Columns`, or the image's width where
-/// that is 0, and its rows the image's `/Rows`, or the image's height where
-/// that is 0, absent or past this; where either is past this, it's refused
-/// ([`Refused::Pdfium`]), as PDFium draws nothing of the image, nor does
-/// Chrome, which is built on it. So an image wider or taller than this whose
-/// `/Columns` and `/Rows` are its own size, as [`DecodeParms::from_params`]
-/// gives them for what was encoded, draws nothing there. The encoder takes
-/// any `u32` width and height and doesn't refuse past it; whoever writes such
-/// an image for a PDF has this to test against. Under
-/// [`Reading::Pdfium`](crate::Reading::Pdfium) a decoder takes no more columns
-/// than this, and any count of rows: PDFium asks its decoder for an image's
-/// own height of rows, whatever `/Rows` says.
+/// Maximum columns and rows accepted by PDFium's fax decoder (as of
+/// chromium/8152).
+///
+/// [`DecodeParms::pdfium_params`] and [`DecodeParms::pdfium_inline_params`]
+/// reject widths or decoder row counts above this limit with
+/// [`Refused::Pdfium`] (PDFium and Chrome refuse to render such images).
+///
+/// The encoder itself accepts any `u32` width and height—PDF writers that need
+/// compatibility with PDFium/Chrome can check dimensions against this constant.
+/// Under [`Reading::Pdfium`](crate::Reading::Pdfium), [`Decoder`](crate::Decoder)
+/// enforces this cap on `columns` (while accepting any `rows` count, since
+/// PDFium requests the image's full height once the decoder is created).
 pub const PDFIUM_MAX_DIMENSION: u32 = 65_535;
 
-/// The coding a PDF's `/K` names, by its sign alone:
-/// [`Coding::Group4`] below 0, [`Coding::Group3`] at 0, and above 0
-/// [`Coding::Group3Mixed`] with `/K` as its `k`, a `/K` past `u32::MAX` kept
-/// as `u32::MAX`. That's the strict reading's: PDFium holds `/K` in 32 bits
-/// first ([`DecodeParms::pdfium_params`]).
+/// Converts a PDF `/K` integer to [`Coding`] under ISO 32000-2's strict sign
+/// rule: `< 0` → [`Coding::Group4`], `0` → [`Coding::Group3`], `> 0` →
+/// [`Coding::Group3Mixed`] (clamped to `u32::MAX`).
+///
+/// For PDFium's 32-bit wrapping rule on `/K`, use
+/// [`DecodeParms::pdfium_params`].
 #[must_use]
 pub const fn coding_from_k(k: i64) -> Coding {
     if k < 0 {
@@ -86,19 +84,13 @@ pub const fn coding_from_k(k: i64) -> Coding {
     }
 }
 
-/// What a PDF's `/K` is to say of `coding`: -1 for [`Coding::Group4`], 0 for
-/// [`Coding::Group3`], and for [`Coding::Group3Mixed`] its `k`, or 1 for a `k`
-/// of 0 and 2,147,483,647 for one past it, so that the sign names the coding
-/// and [`coding_from_k`] gives it back. A `k` of 0 is a value the type allows
-/// and no cadence to code rows by: 1, the least `/K` that names the coding,
-/// stands for it.
+/// Converts a [`Coding`] to a PDF `/K` integer within signed 32-bit range
+/// (`-1..=i32::MAX`): `-1` for [`Coding::Group4`], `0` for [`Coding::Group3`],
+/// and `k.clamp(1, i32::MAX as u32)` for [`Coding::Group3Mixed`].
 ///
-/// A `/K` is kept within a signed 32-bit integer, which a PDF processor may
-/// hold its integers in and usually does (ISO 32000-2, 7.3.3 and Annex C):
-/// PDFium reads a `/K` of 2,147,483,648 to 4,294,967,295 as below 0, and so
-/// the data as Group 4 (as of chromium/8152). Nothing is lost by it: a reader
-/// takes the coding from the sign of `/K` and the rows' coding from their tag
-/// bits, never the cadence.
+/// Staying within `i32::MAX` avoids 32-bit wrap-around in PDF processors such
+/// as PDFium (which reads `2³¹..2³²` as negative / Group 4); decoders only
+/// inspect the sign of `/K`, not the cadence.
 #[must_use]
 pub const fn coding_k(coding: Coding) -> i64 {
     match coding {
@@ -110,70 +102,65 @@ pub const fn coding_k(coding: Coding) -> i64 {
     }
 }
 
-/// A PDF's `/CCITTFaxDecode` parameters: the eight keys of ISO 32000-2's
-/// Table 11 by their names, each a plain value, and [`Default`] the
-/// table's defaults (7.4.6).
+/// PDF `/CCITTFaxDecode` `/DecodeParms` dictionary (ISO 32000-2 §7.4.6
+/// Table 11).
 ///
-/// Seven describe the coded data and make a [`Params`]
-/// ([`DecodeParms::to_params`], [`Params::from`]). The eighth,
-/// `/DamagedRowsBeforeError`, is how many damaged rows a reader tolerates,
-/// which isn't of the data, so a [`Params`] doesn't keep it.
+/// [`Default`] returns the specification's Table 11 defaults, so callers can
+/// construct values with struct update syntax:
+/// `DecodeParms { k: -1, columns: 2550, ..DecodeParms::default() }`.
 ///
-/// Exhaustive on purpose: the table's keys, each public, so one is made
-/// by a literal, `DecodeParms { k: -1, columns: 2550, ..DecodeParms::default() }`.
-/// Reading the dictionary is the caller's: a key absent, a reference to
-/// follow or a value of another type is settled before one is made, and
-/// for PDFium's reading as PDFium settles it, which
-/// [`DecodeParms::pdfium_params`] says. The four integers are `i64`, so that
-/// one goes in as it was read, whatever its sign and size, with no cast:
-/// [`DecodeParms::to_params`] settles a width or a row count that is out of
-/// range, the same for every caller.
+/// Integer keys use `i64` so values read from a PDF parser can be passed
+/// without narrowing; [`DecodeParms::to_params`] and
+/// [`DecodeParms::damaged_rows`] clamp out-of-range values consistently.
+/// Seven keys convert to [`Params`]; `/DamagedRowsBeforeError` is a decoder
+/// option converted via [`DecodeParms::damaged_rows`].
+///
+/// Exhaustive on purpose: these are the eight keys defined by Table 11.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DecodeParms {
-    /// `/K`, the coding by its sign: below 0 Group 4, 0 Group 3
-    /// one-dimensional, above 0 Group 3 two-dimensional
-    /// ([`coding_from_k`]). Default 0.
+    /// `/K`: coding selected by sign (`< 0` Group 4, `0` Group 3 1D, `> 0`
+    /// Group 3 2D mixed; see [`coding_from_k`]). Default: `0`.
     pub k: i64,
-    /// `/EndOfLine`: whether the coded data must have end-of-line codes
-    /// ([`Params::end_of_line`]). Default false.
+    /// `/EndOfLine`: whether EOL codes are expected
+    /// ([`Params::end_of_line`]). Default: `false`.
     pub end_of_line: bool,
-    /// `/EncodedByteAlign`: whether zero bits come before each coded row
-    /// so that it starts on a byte ([`Align::RowStart`]). Default false.
+    /// `/EncodedByteAlign`: whether rows start on a byte boundary
+    /// ([`Align::RowStart`]). Default: `false`.
     pub encoded_byte_align: bool,
-    /// `/Columns`: the pixels in a row. Default 1728. A `/Columns` of 0
-    /// is a row of no pixels and is kept as that: a caller that reads it
-    /// as the image's own width puts that width here before a [`Params`]
-    /// is made.
+    /// `/Columns`: image width in pixels. Default: `1728`.
+    ///
+    /// A value of `0` is preserved by [`DecodeParms::to_params`] (and refused
+    /// by the decoder); callers resolving `0` to the image's `/Width` should
+    /// substitute it first (or use [`DecodeParms::pdfium_params`]).
     pub columns: i64,
-    /// `/Rows`: the rows, or 0 where their count isn't known. Default 0.
+    /// `/Rows`: row count, or `0` if unspecified. Default: `0`.
     pub rows: i64,
-    /// `/EndOfBlock`: whether the coded data ends in its end-of-block
-    /// pattern ([`Params::end_of_block`]). Default true.
+    /// `/EndOfBlock`: whether the stream ends with EOFB/RTC
+    /// ([`Params::end_of_block`]). Default: `true`.
     pub end_of_block: bool,
-    /// `/BlackIs1`: whether a 1 bit is a black pixel
-    /// ([`Polarity::from_black_is_1`]). Default false. It says what the
-    /// filter gives, not what the image shows: [`Polarity::BlackIs1`].
+    /// `/BlackIs1`: whether `1` bits represent black
+    /// ([`Polarity::from_black_is_1`]). Default: `false`.
+    ///
+    /// Applies to the filter output only; see [`Polarity::BlackIs1`] for PDF
+    /// `/Decode` interaction.
     pub black_is_1: bool,
-    /// `/DamagedRowsBeforeError`: how many damaged rows a reader tolerates
-    /// before it gives an error. Default 0, which tolerates none: a damaged
-    /// row ends a decode, the rows before it standing. The decoder takes it
-    /// in its options, as [`DecodeParms::damaged_rows`] settles it
-    /// ([`Options::damaged_rows`](crate::Options::damaged_rows)), and
-    /// applies it in Group 3 with end-of-line codes promised alone.
+    /// `/DamagedRowsBeforeError`: tolerated damaged rows in Group 3 with EOLs.
+    /// Default: `0`. Convert for decoder options via
+    /// [`DecodeParms::damaged_rows`].
     pub damaged_rows_before_error: i64,
 }
 
 impl DecodeParms {
-    /// The coded data `self` describes under ISO 32000-2's strict rules: the
-    /// coding by `/K`'s sign ([`coding_from_k`]), `/Rows` 0 as not known,
-    /// `/EncodedByteAlign` as [`Align::RowStart`], and `/BlackIs1` as a
-    /// [`Polarity`]. `/DamagedRowsBeforeError` isn't of the data and isn't
-    /// kept.
+    /// Converts `self` to [`Params`] under ISO 32000-2's strict rules.
     ///
-    /// A `/Columns` or `/Rows` outside a `u32` is settled here: one below
-    /// 0 is read as 0, so a row of no pixels and rows not known, and one
-    /// past `u32::MAX` is kept as `u32::MAX`, as [`coding_from_k`] keeps
-    /// `/K`.
+    /// - `/K` maps by sign ([`coding_from_k`]).
+    /// - `/Columns` and `/Rows` clamp to `0..=u32::MAX`; `/Rows 0` becomes
+    ///   `None`.
+    /// - `/EncodedByteAlign` maps to [`Align::RowStart`] / [`Align::Unaligned`].
+    /// - `/BlackIs1` maps to [`Polarity`]; `bit_order` is always
+    ///   [`BitOrder::MsbFirst`].
+    /// - `/DamagedRowsBeforeError` is not stored on [`Params`] (use
+    ///   [`DecodeParms::damaged_rows`]).
     #[must_use]
     pub const fn to_params(&self) -> Params {
         Params {
@@ -195,21 +182,19 @@ impl DecodeParms {
         }
     }
 
-    /// `params` as a PDF's `/DecodeParms` says them: rows not known as `/Rows`
-    /// 0, and `/DamagedRowsBeforeError` 0, as what a reader tolerates isn't
-    /// of the data.
+    /// Converts [`Params`] to PDF Table 11 `/DecodeParms` (`rows: None` → `0`,
+    /// `damaged_rows_before_error: 0`).
     ///
-    /// [`DecodeParms::to_params`] gives `params` back except in five cases:
-    /// rows stated as `Some(0)`, which come back not known, as `/Rows` 0 says
-    /// that; a [`Coding::Group3Mixed`] `k` of 0, which comes back as 1, as
-    /// `/K` is above 0 to name that coding ([`coding_k`]); a `k` past
-    /// 2,147,483,647, which comes back as that, as `/K` is kept within a
-    /// signed 32-bit integer and a decoder never reads the cadence;
-    /// [`Align::EndOfLine`], which is `/EncodedByteAlign false` and comes back
-    /// as [`Align::Unaligned`], as fill needs no flag and a decoder reads the
-    /// two alike; and [`BitOrder::LsbFirst`], which comes back as
-    /// [`BitOrder::MsbFirst`], as PDF `/CCITTFaxDecode` has no bit-order key
-    /// and is always MSB-first.
+    /// Round-trips cleanly through [`DecodeParms::to_params`] except for five
+    /// cases that PDF Table 11 cannot represent:
+    /// - `rows: Some(0)` → `rows: 0` → `None`.
+    /// - `Coding::Group3Mixed { k: 0 }` → `/K 1` → `k: 1` ([`coding_k`]).
+    /// - `Coding::Group3Mixed { k }` with `k > i32::MAX` → clamped to
+    ///   `i32::MAX`.
+    /// - [`Align::EndOfLine`] → `/EncodedByteAlign false` →
+    ///   [`Align::Unaligned`] (decoders consume EOL fill automatically).
+    /// - [`BitOrder::LsbFirst`] → [`BitOrder::MsbFirst`] (PDF has no bit-order
+    ///   key).
     #[must_use]
     pub const fn from_params(params: &Params) -> DecodeParms {
         DecodeParms {
@@ -227,78 +212,59 @@ impl DecodeParms {
         }
     }
 
-    /// `/DamagedRowsBeforeError` as a decoder's options take it
-    /// ([`Options::with_damaged_rows`](crate::Options::with_damaged_rows)):
-    /// one below 0 is read as 0, none tolerated, and one past `u32::MAX` is
-    /// kept as `u32::MAX`, as [`DecodeParms::to_params`] settles `/Columns`
-    /// and `/Rows`.
+    /// Clamps `/DamagedRowsBeforeError` into `0..=u32::MAX` for
+    /// [`Options::with_damaged_rows`](crate::Options::with_damaged_rows).
     #[must_use]
     pub const fn damaged_rows(&self) -> u32 {
         within_u32(self.damaged_rows_before_error)
     }
 
-    /// The parameters PDFium draws an image `width` by `height` under, from
-    /// its `/DecodeParms` as read, as of chromium/8152: what
-    /// [`Reading::Pdfium`](crate::Reading::Pdfium) is given to draw the image
-    /// as a viewer built on PDFium does. [`Params::from`] and
-    /// [`coding_from_k`] stay the strict reading's.
+    /// Resolves `/DecodeParms` for rendering an image of size `width` ×
+    /// `height` under [`Reading::Pdfium`](crate::Reading::Pdfium) (as of
+    /// chromium/8152).
     ///
-    /// PDFium holds each of `/K`, `/Columns` and `/Rows` in a signed 32-bit
-    /// integer: one of 2,147,483,648 to 4,294,967,295 is below 0 there, and
-    /// one past 32 bits either way is 0. Then the coding is `/K`'s sign
-    /// ([`Coding::Group3Mixed`]'s `k` the value, which no reader reads); the
-    /// columns are `/Columns`, or `width` where that's 0; `/BlackIs1`,
-    /// `/EndOfLine`, `/EncodedByteAlign` and `/EndOfBlock` are as given, the
-    /// last never read; and `/DamagedRowsBeforeError` isn't taken.
+    /// PDFium's parameter resolution rules:
+    /// - `/K`, `/Columns`, and `/Rows` are read as signed 32-bit integers:
+    ///   unsigned values in `2³¹..2³²` wrap negative (so `/K 2_147_483_648`
+    ///   selects Group 4), and values outside `i32::MIN..=u32::MAX` become `0`.
+    /// - `/Columns 0` falls back to `width`.
+    /// - The returned `Params::rows` is always `Some(height)` (the rows PDFium
+    ///   requests when drawing), while the decoder creation limit checks
+    ///   `rows = if raw_rows == 0 || raw_rows > 65_535 { height } else { raw_rows }`
+    ///   against `1..=PDFIUM_MAX_DIMENSION`.
+    /// - `/DamagedRowsBeforeError` is ignored.
     ///
-    /// **What is read into [`DecodeParms`] is the caller's**, who holds what
-    /// the dictionary wrote, and to draw as PDFium does it's read as PDFium
-    /// reads it: every one of these keys as an integer. An integer written
-    /// with no sign goes in as it is, and the 32-bit rule above is of that
-    /// one. One written with a plus sign that is past 2,147,483,647 is 0 to
-    /// PDFium, not below 0, so 0 goes in for it. A real is its integer part,
-    /// toward 0: `/K -0.5` is 0, the one-dimensional coding. And a flag is true
-    /// where it's `true`, or a number that isn't 0 read so: `/BlackIs1 1` is
-    /// true, and `/BlackIs1 0.5` false.
-    ///
-    /// **The rows are the image's height**, whatever `/Rows` says: PDFium
-    /// asks its decoder for that many to draw the image, so one taller than
-    /// its `/Rows` is drawn to its last row, and one shorter no further than
-    /// its height. The count its decoder is made with is another, `/Rows`,
-    /// or `height` where that's 0 or past [`PDFIUM_MAX_DIMENSION`]: it's what
-    /// is refused here where it's out of range, and what the end of an
-    /// inline image's data is found with
-    /// ([`DecodeParms::pdfium_inline_params`]).
-    ///
-    /// What's around the decoder stays the caller's: PDFium makes no image
-    /// where the decoder's rows are fewer bytes than the image's, nor of no
-    /// data. Rows wider than the image are cut to it, rows narrower are
-    /// white past their end, and rows that never came are sample 0.
+    /// **Caller responsibilities when matching PDFium's parser/image layer:**
+    /// - When populating `DecodeParms`, PDFium reads integer keys with leading
+    ///   `+` above `i32::MAX` as `0`, truncates reals toward `0`, and treats
+    ///   non-zero numbers as `true` for boolean flags.
+    /// - PDFium draws nothing on empty input or when decoded row stride is
+    ///   narrower than the image; wider rows are clipped, narrower rows are
+    ///   white-padded, and missing rows stay sample `0`.
     ///
     /// # Errors
     ///
-    /// [`Refused::Pdfium`] where the columns, or the rows the decoder is
-    /// made with, are below 1 or past [`PDFIUM_MAX_DIMENSION`]: PDFium makes
-    /// no decoder of them, and draws nothing of the image.
+    /// Returns [`Refused::Pdfium`] if resolved `columns` or decoder `rows` is
+    /// `0` or exceeds [`PDFIUM_MAX_DIMENSION`].
     ///
     /// ```
     /// use ccitt::pdf::DecodeParms;
     /// use ccitt::{Coding, Refused};
     ///
-    /// // /K 2147483648 is below 0 in 32 bits; /Columns left out is 1728; /Rows
-    /// // left out is the image's height.
+    /// // /K 2147483648 wraps negative in 32 bits (Group 4); /Columns defaults
+    /// // to 1728; /Rows 0 resolves to image height.
     /// let parms = DecodeParms { k: 1 << 31, ..DecodeParms::default() };
     /// let params = parms.pdfium_params(1728, 40).unwrap();
     /// assert_eq!(params.coding, Coding::Group4);
     /// assert_eq!((params.columns, params.rows), (1728, Some(40)));
     ///
-    /// // An image of 40 rows whose /Rows says 30 is drawn from 40 rows; as an
-    /// // inline image, its data's end is found 30 rows in.
+    /// // An image of height 40 with /Rows 30 draws 40 rows, while inline
+    /// // boundary scanning reads 30 rows.
     /// let short = DecodeParms { rows: 30, ..parms };
     /// assert_eq!(short.pdfium_params(1728, 40).unwrap().rows, Some(40));
     /// assert_eq!(short.pdfium_inline_params(1728, 40).unwrap().rows, Some(30));
     ///
-    /// // /Columns 70000 is past what PDFium decodes.
+    /// // /Columns 70000 exceeds PDFIUM_MAX_DIMENSION.
     /// let wide = DecodeParms { columns: 70_000, ..DecodeParms::default() };
     /// assert_eq!(wide.pdfium_params(70_000, 40), Err(Refused::Pdfium));
     /// ```
@@ -309,29 +275,23 @@ impl DecodeParms {
         }
     }
 
-    /// The parameters PDFium reads an inline image's data under to find
-    /// where it ends, as of chromium/8152: [`DecodeParms::pdfium_params`]'s,
-    /// refused where those are, but for the rows, which are those PDFium's
-    /// decoder is made with: `/Rows` as 32 bits hold it, or `height` where
-    /// that's 0 or past [`PDFIUM_MAX_DIMENSION`].
+    /// Like [`DecodeParms::pdfium_params`], but sets `Params::rows` to the
+    /// decoder's own row count (`/Rows`, or `height` if `0` or above
+    /// [`PDFIUM_MAX_DIMENSION`]) for locating an inline image's byte end with
+    /// [`scan`](crate::scan).
     ///
-    /// PDFium gives its decoder everything after `ID` and reads that many
-    /// rows, so [`scan`](crate::scan) of the same bytes under these and
-    /// [`Reading::Pdfium`](crate::Reading::Pdfium) stops where it stops
-    /// ([`Decoded::read`](crate::Decoded::read)), where the decode ends at
-    /// the rows stated or the data's end. A cap ends it sooner, and
-    /// [`Limits::output`](crate::Limits::output) counts the rows though
-    /// none is made, PDFium having no such bound: a caller fits the cap to
-    /// the rows ([`Options::for_params`](crate::Options::for_params), under
-    /// 512 MiB at the most, where the default is 256 MiB), or takes
-    /// [`End::Cap`](crate::End::Cap) as an end not found. Where the image
-    /// ends from there is PDFium's page parser's, and the caller's: at the
-    /// end of the last word before the next `EI`. The bytes kept are then
-    /// drawn under [`DecodeParms::pdfium_params`].
+    /// Pass the slice starting after `ID` to [`scan`](crate::scan) under
+    /// [`Reading::Pdfium`](crate::Reading::Pdfium) with
+    /// [`Options::for_params`](crate::Options::for_params) (fitting
+    /// `Limits::output` to the image's rows, at most 512 MiB, so the default
+    /// 256 MiB cap does not stop early). Then find `EI` after
+    /// [`Decoded::read`](crate::Decoded::read) and decode the kept bytes with
+    /// [`DecodeParms::pdfium_params`].
     ///
     /// # Errors
     ///
-    /// [`Refused::Pdfium`], as [`DecodeParms::pdfium_params`].
+    /// Returns [`Refused::Pdfium`] under the same conditions as
+    /// [`DecodeParms::pdfium_params`].
     pub const fn pdfium_inline_params(&self, width: u32, height: u32) -> Result<Params, Refused> {
         let most = PDFIUM_MAX_DIMENSION as i64;
         let k = in_32_bits(self.k);

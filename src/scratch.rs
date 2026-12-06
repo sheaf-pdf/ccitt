@@ -135,13 +135,15 @@ impl Scratch {
         Encoder::with_scratch(params, self)
     }
 
-    /// Decodes `data` as `params` and `options` say into a new `Vec<u8>`,
+    /// Decodes `data` under `params` and `options` into a new `Vec<u8>`,
     /// reusing these scratch buffers. Behaves identically to
     /// [`decode`](crate::decode).
     ///
     /// # Errors
     ///
-    /// [`Error`], as [`decode`](crate::decode).
+    /// Returns [`Error`], as [`decode`](crate::decode). [`Error::Refused`]
+    /// leaves `self` unchanged; [`Error::Unclean`] leaves `self` warmed for
+    /// reuse.
     pub fn decode(
         &mut self,
         data: &[u8],

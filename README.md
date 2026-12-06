@@ -10,7 +10,11 @@ Standalone `#![no_std]` (+ `alloc`) CCITT fax codec for **ITU-T T.4 (Group 3)** 
 
 ## Quickstart
 
-Add `ccitt` to `Cargo.toml`, then encode and decode packed 1-bit rows (leftmost pixel in the high bit of each byte):
+```sh
+cargo add ccitt
+```
+
+Encode and decode packed 1-bit rows (leftmost pixel in the high bit of each byte):
 
 ```rust
 use ccitt::{Options, Params, Polarity, decode, encode, max_encoded_len};
@@ -129,7 +133,19 @@ assert_eq!(out, pixels);
 Stream strided rows into `Encoder` (padding past `Params::stride()` is ignored) or stream decoded rows out of `Decoder` while inspecting faults via a `Sink` without turning damage into an error:
 
 ```rust
-use ccitt::{Decoder, End, Fault, FaultKind, Options, Params, Polarity, decode_into_with};
+use ccitt::{
+    Decoder, Encoder, End, Fault, FaultKind, Options, Params, Polarity, decode_into_with,
+};
+
+// Stream 16-pixel rows (2-byte stride) from a 4-byte-strided buffer (padding ignored):
+let strided = [
+    0b0000_0000, 0b0000_0000, 0xFF, 0xFF,
+    0b0011_1100, 0b0000_1111, 0xAA, 0x55,
+];
+let mut stream_out = Vec::new();
+let mut enc = Encoder::new(&Params::group4(16, Polarity::BlackIs1)).unwrap();
+enc.push_strided(&strided, 4, &mut stream_out).unwrap();
+assert_eq!(enc.finish(&mut stream_out).unwrap().rows, Some(2));
 
 // Group 4 block with a corrupted third row:
 let coded = [0x97, 0x67, 0x9e, 0x80, 0x08, 0x00, 0x80];
@@ -179,9 +195,9 @@ For Group 3 streams with end-of-line codes, enable damaged-row recovery with `Op
 |---|---|---|---|
 | End-of-block (EOFB / RTC) | Ends decode cleanly (`End::EndOfBlock`) | Same (except not recognized in Compression 2) | Never recognized; decoded as row bits |
 | Compression 2 (MH) framing | Opportunistic EOLs; non-zero pad flags `Fill` | Strict TIFF 6.0 §10: no EOL/RTC, pad bits ignored | PDF framing (EOLs skipped; alignment disables on non-zero pad) |
-| Damaged row | Ends decode (`End::Fault`), unless `damaged_rows > 0` in Group 3 with EOLs | Same as `Strict` (supports `DamagedRowPolicy`) | Never ends decode; emits partial row as painted and continues |
+| Damaged row | Ends decode (`End::Fault`), unless `damaged_rows > 0` in Group 3 with EOLs (configurable via `DamagedRowPolicy`) | Same as `Strict` | Never ends decode; emits partial row as painted and continues |
 | Row count (`Params::rows`) | Optional; caps rows | Optional; caps rows | Required (`Refused::Pdfium` if `None` or `columns > 65,535`) |
-| `/K` > `i32::MAX` (`pdf` module) | Coding from sign (`Coding::Group3Mixed`) | N/A | `DecodeParms::pdfium_params` wraps 32-bit unsigned values (`2³¹..2³²` → Group 4) |
+| `/K` > `i32::MAX` (`pdf` module) | Coding from sign (`Coding::Group3Mixed`) | N/A | `DecodeParms::pdfium_params` wraps 32-bit unsigned values (`2³¹..2³²` → Group 4; `≥ 2³²` or `< -2³¹` → `0` / Group 3) |
 | Inline stream boundary (`scan`) | Stops at EOB / stated rows / fault | Same as `Strict` | Matches PDFium's byte stop (`Decoded::read`) when `Limits::output` fits stated rows |
 
 ## Hazards
@@ -191,7 +207,7 @@ CCITT streams can expand dramatically in memory and CPU on crafted inputs. Keep 
 - **Output amplification (`Limits::output`, default 256 MiB):** A valid Group 4 block can encode an all-white row in a single `1` bit (`V(0)`), expanding 4 KiB of `0xFF` into 32,768 rows (~8 KiB of pixels per input bit at 65,535 columns). Decoding stops before any row that would exceed `Limits::output` (`End::Cap(Cap::Output)`). Fit caps tightly to known image dimensions with `Options::for_params` or `Limits::with_rows`.
 - **Working memory (`Limits::working`, default 16 MiB):** Decoders never pre-allocate from stated `columns` or `rows` — a `u32::MAX`-wide stream over a few bytes allocates at most 32 KiB initially. Dense rows grow up to `Limits::working` (8 bytes per change across two row buffers; up to 1.5× steadily when Group 3 damaged-row lookahead allocates a third row buffer, and transiently up to 1.5×–2× while a buffer doubles). Reusing a `Scratch` under a tighter `Limits::working` frees oversized buffers before allocating smaller ones.
 - **Fault sink growth:** Passing `&mut Vec<Fault>` collects every fault without bound — crafted streams can trigger up to 1 fault per input bit (128 bytes of `Fault`s per input byte). On untrusted input, pass `&mut ()` (skips fault-only work), `&mut Option<Fault>` (first fault only), or a bounded custom `Sink`.
-- **Encoder expansion & memory:** High-frequency alternating patterns can expand up to ~4.5× in 1D and ~7× in 2D over packed input (at most `7 * columns + 7` bits/row in 2D and `(9 * columns) / 2 + 8` bits/row in 1D). Use `max_encoded_len(&params, rows)` to size or reject buffers up front. Internally, the encoder holds up to 64 bytes per input row-byte in 2D (32 in 1D), transiently up to 1.5× while growing.
+- **Encoder expansion & memory:** High-frequency alternating patterns can expand up to ~4.5× in 1D and ~7× in 2D over packed input (at most `7 * columns + 7` bits/row in 2D and `(9 * columns) / 2 + 8` bits/row in 1D). Use `max_encoded_len(&params, rows)` to size or reject buffers up front. Internally, the encoder holds up to 64 bytes per input row-byte in 2D (transiently up to 1.5× while growing) and up to 32 bytes per input row-byte in 1D (transiently up to 2× while growing, plus up to 16 KiB for the reference buffer).
 - **Group 3 damaged-row lookahead:** When `Options::damaged_rows > 0`, searching for the next EOL scans forward in the input slice. Pass only the strip or stream's own bytes (not a buffer with trailing container data) when damaged rows are tolerated.
 - **Uncompressed mode:** ITU-T T.4/T.6 uncompressed extensions (`T4Options` / `T6Options` bit 1) are recognized and reported (`FaultKind::Uncompressed` on decode, `Refused::Format` in `TiffParams`), not decoded or written; PDF viewers and most readers do not decode them and real-world fax streams do not use them.
 - **Dimensions past 65,535:** The encoder accepts any `u32` width and row count, but PDFium (and Chrome) refuse dimensions above `pdf::PDFIUM_MAX_DIMENSION` (65,535).
