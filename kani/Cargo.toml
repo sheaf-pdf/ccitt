@@ -1,0 +1,22 @@
+# Bounded formal verification harnesses (`cargo kani`), kept in their own
+# workspace outside the published library crate so downstream `cargo kani`
+# builds do not inherit internal harnesses or depend on verification code.
+#
+# Run locally with:
+#   just kani
+
+[package]
+name = "ccitt-kani"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace]
+
+[dependencies]
+ccitt = { path = ".." }
+
+[lints.rust]
+unsafe_code = "forbid"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }

@@ -1,0 +1,6 @@
+# Recorded PDFium tables keep LF line endings across platforms (cases/** is
+# kept byte-for-byte in tests/pdfium/.gitattributes).
+tests/pdfium/*.tsv text eol=lf
+
+# Shell scripts run under bash on every runner.
+*.sh text eol=lf

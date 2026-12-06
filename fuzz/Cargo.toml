@@ -1,0 +1,47 @@
+# Fuzz targets in cargo-fuzz's layout, kept in their own workspace so the
+# crate itself stays dependency-free and buildable on stable Rust.
+#
+# Run locally with:
+#   just fuzz ccitt
+#   just fuzz group3
+#   just fuzz ccitt_pdfium
+
+[package]
+name = "ccitt-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+# Outside Group 4 and Group 3 decoder for differential fuzzing in `ccitt`
+# and `group3` (hayro.rs); kept out of the crate's own non-dev dependencies.
+hayro-ccitt = "0.5"
+ccitt = { path = ".." }
+
+[[bin]]
+name = "ccitt"
+path = "fuzz_targets/ccitt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "group3"
+path = "fuzz_targets/group3.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ccitt_pdfium"
+path = "fuzz_targets/ccitt_pdfium.rs"
+test = false
+doc = false
+bench = false

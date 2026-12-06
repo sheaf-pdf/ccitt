@@ -1,0 +1,121 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Rust checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.152
+      - uses: extractions/setup-just@v4
+      - name: Install libtiff tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libtiff-tools
+      - name: Check formatting
+        run: just fmt
+      - name: Clippy
+        run: just clippy
+      - name: Build fuzz targets
+        run: just fuzzing
+      - name: Test (including doctests)
+        run: just test
+      - name: Cross-check against libtiff
+        run: just test-libtiff
+      - name: Build documentation
+        run: just doc
+
+  windows:
+    name: Tests on Windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.152
+      - name: Test (including doctests)
+        run: |
+          cargo nextest run --locked
+          cargo test --locked --doc
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+  targets:
+    name: no_std and 32-bit targets
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: thumbv6m-none-eabi, wasm32-unknown-unknown
+      - uses: extractions/setup-just@v4
+      - name: Check no_std and wasm32
+        run: just no-std
+
+  msrv:
+    name: Minimum supported Rust
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.88
+        with:
+          targets: thumbv6m-none-eabi
+      - name: Ensure declared rust-version toolchain is installed
+        run: |
+          tc=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          rustup toolchain install "$tc" --profile minimal --no-self-update
+          rustup target add thumbv6m-none-eabi --toolchain "$tc"
+      - uses: extractions/setup-just@v4
+      - name: Check library on MSRV
+        run: just msrv
+
+  package:
+    name: Package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: extractions/setup-just@v4
+      - name: Verify crates.io package
+        run: just package
+
+  semver:
+    name: Published API
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.99
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-semver-checks@0.51.0
+      - uses: extractions/setup-just@v4
+      - name: Check public API against crates.io
+        run: just semver

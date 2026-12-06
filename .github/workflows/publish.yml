@@ -1,0 +1,68 @@
+name: Publish
+
+# Publishes `ccitt` to crates.io on version tags (`v0.1.0-alpha.1`, `v0.1.0`,
+# ...) via crates.io trusted publishing (OIDC in the `release` environment).
+# The first release may be published manually before configuring trusted
+# publishing; pushing its tag afterwards validates the package and exits
+# cleanly when crates.io already holds that version.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  publish:
+    name: Publish ccitt
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: extractions/setup-just@v4
+      - name: Check tag matches Cargo.toml version and dated CHANGELOG entry
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "The tag is $GITHUB_REF_NAME, and Cargo.toml has version $version" >&2
+            exit 1
+          fi
+          if ! grep -q "^## $version ([0-9]" CHANGELOG.md; then
+            echo "CHANGELOG.md has no dated entry for $version" >&2
+            exit 1
+          fi
+      - name: Package and verify contents
+        run: just package
+      - name: Check if version is already on crates.io
+        id: there
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          tmp=$(mktemp)
+          trap 'rm -f "$tmp"' EXIT
+          status=$(curl -sS --connect-timeout 15 --max-time 60 -o "$tmp" -w '%{http_code}' "https://index.crates.io/cc/it/ccitt")
+          if [ "$status" = "200" ] && grep -qF "\"vers\":\"$version\"" "$tmp"; then
+            echo "::notice::ccitt $version is on crates.io already: nothing to publish"
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          elif [ "$status" != "200" ] && [ "$status" != "404" ]; then
+            echo "index.crates.io returned HTTP $status for ccitt" >&2
+            exit 1
+          fi
+      - name: Get a crates.io token for this run
+        if: steps.there.outputs.published != 'true'
+        id: auth
+        uses: rust-lang/crates-io-auth-action@v1
+      - name: Publish
+        if: steps.there.outputs.published != 'true'
+        run: cargo publish --locked
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
