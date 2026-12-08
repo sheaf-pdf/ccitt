@@ -39,7 +39,7 @@ fax = "0.3"
 # The benchmarks' harness, for `cargo bench`; without its plots and HTML
 # reports, which need more than the numbers. Never built for a user of
 # the crate.
-criterion = { version = "0.7", default-features = false, features = ["cargo_bench_support"] }
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 
 # The benchmarks: `cargo bench`, which times the encoder and
 # the decoder of Group 4 and Group 3, the `fax` crate's Group 4 encoder and
