@@ -14,6 +14,10 @@ updates:
         update-types:
           - "minor"
           - "patch"
+    # dtolnay/rust-toolchain uses branch names like @stable and @1.88 (and
+    # pre-creates future 1.xx branches), not release tags.
+    ignore:
+      - dependency-name: "dtolnay/rust-toolchain"
 
   - package-ecosystem: "cargo"
     directory: "/"
