@@ -13,8 +13,9 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # Pinned nightly for cargo-fuzz builds; bump intentionally.
+  # Pinned nightly and cargo-fuzz versions for fuzz builds; bump intentionally.
   FUZZ_TOOLCHAIN: nightly-2026-10-16
+  CARGO_FUZZ_VERSION: "0.13.2"
 
 jobs:
   fuzz-pr:
@@ -31,7 +32,7 @@ jobs:
           toolchain: ${{ env.FUZZ_TOOLCHAIN }}
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-fuzz@0.13.2
+          tool: cargo-fuzz@${{ env.CARGO_FUZZ_VERSION }}
       - uses: extractions/setup-just@v4
       - name: Restore corpus (ccitt)
         uses: actions/cache/restore@v6
@@ -88,7 +89,7 @@ jobs:
           toolchain: ${{ env.FUZZ_TOOLCHAIN }}
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-fuzz@0.13.2
+          tool: cargo-fuzz@${{ env.CARGO_FUZZ_VERSION }}
       - uses: extractions/setup-just@v4
       - uses: actions/cache/restore@v6
         with:

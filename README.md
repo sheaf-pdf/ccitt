@@ -95,7 +95,11 @@ assert_eq!(decode(&g4, &written, &Options::DEFAULT).unwrap(), [s0_px, s1_px].con
 - **Fault sinks:** pass `&mut ()` or `&mut Option<Fault>` instead of unbounded `Vec<Fault>` on untrusted streams.
 - **Uncompressed mode:** T.4/T.6 uncompressed extensions are recognized and reported (`FaultKind::Uncompressed` / `Refused::Format`), not decoded.
 
-See the [API documentation](https://docs.rs/ccitt) for full reference details, damaged-row recovery (`DamagedRowPolicy`), and reading differences (`Strict`, `Tiff`, `Pdfium`), and [COMPARISON.md](https://github.com/sheaf-pdf/ccitt/blob/main/COMPARISON.md) for a feature and benchmark comparison with `fax` and `hayro-ccitt`.
+See the [API documentation](https://docs.rs/ccitt) for full reference details, damaged-row recovery (`DamagedRowPolicy`), and reading differences (`Strict`, `Tiff`, `Pdfium`), [COMPARISON.md](https://github.com/sheaf-pdf/ccitt/blob/main/COMPARISON.md) for a feature and benchmark comparison with `fax` and `hayro-ccitt`, and [SECURITY.md](https://github.com/sheaf-pdf/ccitt/blob/main/SECURITY.md) for reporting vulnerabilities.
+
+## MSRV
+
+The minimum supported Rust version is **1.88** (verified in CI for both host and `#![no_std]` `thumbv6m-none-eabi` builds). MSRV increases are kept conservative and treated as a minor version bump.
 
 ## License
 
