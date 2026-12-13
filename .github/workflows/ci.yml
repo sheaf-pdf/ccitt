@@ -22,9 +22,6 @@ env:
   SEMVER_CHECKS_VERSION: "0.51.0"
   AUDIT_VERSION: "0.23.0"
   KANI_VERSION: "0.67.0"
-  # pdfium-oracle's tag, which the justfile's `pdfium_oracle_install` names
-  # too.
-  PDFIUM_ORACLE_TAG: "v0.1.0"
 
 jobs:
   check:
@@ -63,21 +60,14 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
       - uses: extractions/setup-just@v4
-      # From its tag, as a consumer installs it.
-      - name: Install pdfium-oracle
-        run: cargo install --locked --git https://github.com/sheaf-pdf/pdfium-oracle --tag "$PDFIUM_ORACLE_TAG"
-      # The build pdfium-oracle.lock pins, into target/: its SHA-256s checked
-      # against the lock and its provenance verified by gh, which the token
-      # lets read the attestation. The token is this step's alone: no later
-      # step, and no process that binds PDFium, has it. github.token under
-      # `contents: read` is enough for gh to verify; where gh can't, fetch
-      # says why, and the build is still held to the lock.
-      - name: Fetch the pinned PDFium
-        run: pdfium-oracle fetch
-        env:
-          GH_TOKEN: ${{ github.token }}
+      # pdfium-oracle at the version pdfium-oracle.lock names, from its
+      # release, its SHA-256 and attestation verified; then the build the
+      # lock pins, into target/, held to the lock's SHA-256s and its own
+      # attestation verified. The action's token reaches the download and the
+      # fetch alone: no later step, and no process that binds PDFium, has it.
+      # The action's tag is the lock's version.
+      - uses: sheaf-pdf/pdfium-oracle@v0.1.0
       - name: Check the cases, the pins and every answer
         run: just test-pdfium
 

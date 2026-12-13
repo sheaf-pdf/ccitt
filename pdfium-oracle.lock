@@ -5,6 +5,9 @@
 # each time it is bound.
 build = "8152"
 repository = "bblanchon/pdfium-binaries"
+# The pdfium-oracle version the answers are recorded with: `record` refuses
+# another, and CI installs this one.
+tool = "0.1.0"
 
 [archive.linux-x64]
 name = "pdfium-linux-x64.tgz"

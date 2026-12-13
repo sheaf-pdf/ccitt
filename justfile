@@ -10,7 +10,8 @@ msrv := `grep -m1 '^rust-version' Cargo.toml | cut -d'"' -f2`
 fuzz_toolchain := env("FUZZ_TOOLCHAIN", "nightly")
 
 # How to install the pdfium-oracle release `just test-pdfium` and `just
-# pdfium-answers` run (CI installs the same tag, PDFIUM_ORACLE_TAG in ci.yml).
+# pdfium-answers` run: the version pdfium-oracle.lock's `tool` names, which
+# CI installs through the tool's action.
 pdfium_oracle_install := "cargo install --locked --git https://github.com/sheaf-pdf/pdfium-oracle --tag v0.1.0"
 
 # List available recipes.
