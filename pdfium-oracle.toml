@@ -9,20 +9,12 @@ path = "tests/pdfium"
 generator = "python"
 
 [pins]
-# Each `as of chromium/N` in the docs, sources, tests, fuzz targets, Kani
-# harnesses and benchmarks names the locked build (CHANGELOG.md, a history,
-# keeps the build each entry was at).
-check = [
-    "README.md",
-    "COMPARISON.md",
-    "src/**/*.rs",
-    "tests/**/*.rs",
-    "tests/pdfium/cases.py",
-    "fuzz/*.rs",
-    "fuzz/fuzz_targets/*.rs",
-    "kani/src/**/*.rs",
-    "benches/*.rs",
-]
+# Each `as of chromium/N` in the docs, the Rust (sources, tests, fuzz
+# targets, Kani harnesses, benchmarks) and the set's generator names the
+# locked build. The walk never enters target/ or .git/.
+check = ["*.md", "**/*.rs", "tests/pdfium/cases.py"]
+# CHANGELOG.md, a history, keeps the build each entry was at.
+exclude = ["CHANGELOG.md"]
 # And the README or the crate's front page says which build PDFium's
 # reading is as of.
 named = [["README.md", "src/lib.rs"]]
