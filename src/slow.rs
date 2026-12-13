@@ -678,9 +678,9 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pdfium")
     }
 
-    /// What the oracle puts after an inline image's data
-    /// (`oracle/pdfium.py`, `FAX_TAIL`), which the decoder reads into for
-    /// as many rows as it's asked where the data is short of them.
+    /// What the oracle puts after an inline image's data (pdfium-oracle's
+    /// `fax` kind, `FAX_TAIL`), which the decoder reads into for as many
+    /// rows as it's asked where the data is short of them.
     const TAIL: &[u8] = b" EI 0 0 m 9 9 l S EI 5 5 m 7 7 l S";
 
     /// A number of a case's `/DecodeParms` as PDFium reads it into the

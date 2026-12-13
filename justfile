@@ -1,6 +1,7 @@
 # Development tasks. CI runs these same recipes, so `just ci` locally checks
 # what CI checks (aside from Windows tests, `semver` which needs
-# cargo-semver-checks, and `kani` which needs cargo-kani).
+# cargo-semver-checks, `test-pdfium` which needs pdfium-oracle, and `kani`
+# which needs cargo-kani).
 
 # Oldest supported Rust from Cargo.toml.
 msrv := `grep -m1 '^rust-version' Cargo.toml | cut -d'"' -f2`
@@ -8,11 +9,15 @@ msrv := `grep -m1 '^rust-version' Cargo.toml | cut -d'"' -f2`
 # Nightly toolchain used by `just fuzz`, overridable via FUZZ_TOOLCHAIN.
 fuzz_toolchain := env("FUZZ_TOOLCHAIN", "nightly")
 
+# How to install the pdfium-oracle release `just test-pdfium` and `just
+# pdfium-answers` run (CI installs the same tag, PDFIUM_ORACLE_TAG in ci.yml).
+pdfium_oracle_install := "cargo install --locked --git https://github.com/sheaf-pdf/pdfium-oracle --tag v0.1.0"
+
 # List available recipes.
 default:
     @just --list --unsorted
 
-# Run local CI checks (excludes `semver`, `test-libtiff`, and `kani`).
+# Run local CI checks (excludes `semver`, `test-libtiff`, `test-pdfium`, and `kani`).
 ci: fmt clippy fuzzing test doc no-std package msrv
 
 # Check formatting across the crate, fuzz targets, and Kani harnesses.
@@ -47,6 +52,40 @@ test-libtiff:
     fi
     echo "tiffcp: $tiffcp, $("$tiffcp" -h 2>&1 | sed -n 1p)"
     CCITT_TIFFCP="$tiffcp" cargo test --locked --test libtiff -- --ignored --nocapture --test-threads 1
+
+# Hold the PDFium cases (`tests/pdfium`) to PDFium itself, at the build
+# pdfium-oracle.lock pins: fetch and verify it into target/, check that
+# `cases.py` writes the cases as kept and every `as of chromium/N` names the
+# build, and ask every case again. Needs pdfium-oracle on PATH (see
+# `pdfium_oracle_install` above), or named in `PDFIUM_ORACLE`.
+test-pdfium:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    oracle=${PDFIUM_ORACLE:-$(command -v pdfium-oracle || true)}
+    if [ -z "$oracle" ]; then
+        echo "no pdfium-oracle: install it with \`{{ pdfium_oracle_install }}\`, or name one in PDFIUM_ORACLE" >&2
+        exit 2
+    fi
+    echo "pdfium-oracle: $oracle, $("$oracle" --version)"
+    "$oracle" fetch
+    "$oracle" cases
+    "$oracle" check
+
+# Write the PDFium cases again from `tests/pdfium/cases.py`, and record
+# PDFium's answer to each at the build pdfium-oracle.lock pins
+# (`chromium-N.txt`), for `git diff` to show what moved. Needs
+# pdfium-oracle, as `test-pdfium` does.
+pdfium-answers:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    oracle=${PDFIUM_ORACLE:-$(command -v pdfium-oracle || true)}
+    if [ -z "$oracle" ]; then
+        echo "no pdfium-oracle: install it with \`{{ pdfium_oracle_install }}\`, or name one in PDFIUM_ORACLE" >&2
+        exit 2
+    fi
+    echo "pdfium-oracle: $oracle, $("$oracle" --version)"
+    "$oracle" cases --write
+    "$oracle" record
 
 # Build fuzz targets and lint `--cfg fuzzing` code on stable.
 fuzzing:
