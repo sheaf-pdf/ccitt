@@ -65,17 +65,15 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: extractions/setup-just@v4
-      # From its tag, as a consumer installs it. Its repository isn't public
-      # yet: until it is, this step fails, and with it the job.
+      # From its tag, as a consumer installs it.
       - name: Install pdfium-oracle
         run: cargo install --locked --git https://github.com/sheaf-pdf/pdfium-oracle --tag "$PDFIUM_ORACLE_TAG"
       # The build pdfium-oracle.lock pins, into target/: its SHA-256s checked
       # against the lock and its provenance verified by gh, which the token
       # lets read the attestation. The token is this step's alone: no later
-      # step, and no process that binds PDFium, has it. Whether github.token
-      # under `contents: read` is enough for gh to verify is untested until
-      # the tool's repository is public; where it isn't, fetch says why, and
-      # the build is still held to the lock.
+      # step, and no process that binds PDFium, has it. github.token under
+      # `contents: read` is enough for gh to verify; where gh can't, fetch
+      # says why, and the build is still held to the lock.
       - name: Fetch the pinned PDFium
         run: pdfium-oracle fetch
         env:
