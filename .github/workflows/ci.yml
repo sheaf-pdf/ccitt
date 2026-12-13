@@ -22,6 +22,9 @@ env:
   SEMVER_CHECKS_VERSION: "0.51.0"
   AUDIT_VERSION: "0.23.0"
   KANI_VERSION: "0.67.0"
+  # pdfium-oracle's tag, which the justfile's `pdfium_oracle_install` names
+  # too.
+  PDFIUM_ORACLE_TAG: "v0.1.0"
 
 jobs:
   check:
@@ -52,6 +55,30 @@ jobs:
         run: just test-libtiff
       - name: Build documentation
         run: just doc
+
+  pdfium:
+    name: PDFium's answers
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: extractions/setup-just@v4
+      # From its tag, as a consumer installs it. Its repository isn't public
+      # yet: until it is, this step fails, and with it the job.
+      - name: Install pdfium-oracle
+        run: cargo install --locked --git https://github.com/sheaf-pdf/pdfium-oracle --tag "$PDFIUM_ORACLE_TAG"
+      # The build pdfium-oracle.lock pins, into target/: its SHA-256 checked
+      # against the lock and its provenance verified by gh, which the token
+      # lets read the attestation. The token is this step's alone: no later
+      # step, and no process that binds PDFium, has it.
+      - name: Fetch the pinned PDFium
+        run: pdfium-oracle fetch
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Check the cases, the pins and every answer
+        run: just test-pdfium
 
   windows:
     name: Tests on Windows
