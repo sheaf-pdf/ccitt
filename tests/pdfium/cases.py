@@ -1,10 +1,11 @@
 """ccitt's PDFium cases: what PDFium makes of `/CCITTFaxDecode` data,
 clean and damaged, each case an image's dictionary entries (`.dict`) and
 its coded bytes (`.fax`), asked as an image XObject and as an inline image
-(oracle/README.md, `fax`). Every case's bytes are written here, from
+(pdfium-oracle's README, `fax`). Every case's bytes are written here, from
 literals and a small encoder of this file's own, written from ITU-T T.4
-and T.6 and from no other encoder; oracle/pdfium.py's `cases` writes them
-into cases/ and cases.tsv.
+and T.6 and from no other encoder; pdfium-oracle's `cases --write` (`just
+pdfium-answers`) writes them into cases/ and cases.tsv, and its `cases`
+(`just test-pdfium`) holds those to what this file writes.
 
 A `.dict` is one line, single spaces, in this order and no other form, so
 that tests/pdfium.rs reads it by its words:

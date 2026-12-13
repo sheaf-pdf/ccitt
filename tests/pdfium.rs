@@ -2,11 +2,12 @@
 //! Each case is in `tests/pdfium` (`cases.tsv`, its bytes in `cases/`,
 //! written by `cases.py`): an image's dictionary entries as written
 //! (`.dict`) and its `/CCITTFaxDecode` data (`.fax`), with PDFium's answer
-//! for it recorded beside it at the pinned build (`chromium-N.txt`, by the
-//! repository's `oracle/pdfium.py`, which `oracle/README.md` describes,
-//! `fax`): the rows PDFium decodes of the image as an XObject, whether the
-//! page draws them, and, as an inline image, how many bytes it keeps and
-//! the rows it decodes of them.
+//! for it recorded beside it at the build `pdfium-oracle.lock` pins
+//! (`chromium-N.txt`, by the pdfium-oracle tool, which its README
+//! describes, `fax`; `just pdfium-answers` records every answer again, and
+//! `just test-pdfium` holds the record to that build): the rows PDFium
+//! decodes of the image as an XObject, whether the page draws them, and, as
+//! an inline image, how many bytes it keeps and the rows it decodes of them.
 //!
 //! **The strict reading**, [`Reading::Strict`]: [`decode_into_with`] under
 //! the case's `/DecodeParms` and nothing an image's layer would settle (a
@@ -100,8 +101,9 @@ const STRICT: &str = "strict";
 /// The word a list names PDFium's reading by.
 const PDFIUM: &str = "pdfium";
 
-/// What the oracle puts after an inline image's data (`oracle/pdfium.py`,
-/// `FAX_TAIL`): so where PDFium ends the image shows in what it keeps.
+/// What the oracle puts after an inline image's data (pdfium-oracle's
+/// `fax` kind, `FAX_TAIL`): so where PDFium ends the image shows in what it
+/// keeps.
 const TAIL: &[u8] = b" EI 0 0 m 9 9 l S EI 5 5 m 7 7 l S";
 
 /// A list's lines under each reading, by the case's name: what each says

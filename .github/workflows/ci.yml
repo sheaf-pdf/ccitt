@@ -53,6 +53,24 @@ jobs:
       - name: Build documentation
         run: just doc
 
+  pdfium:
+    name: PDFium's answers
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: extractions/setup-just@v4
+      # pdfium-oracle at the version pdfium-oracle.lock names, from its
+      # release, its SHA-256 and attestation verified; then the build the
+      # lock pins, into target/, held to the lock's SHA-256s and its own
+      # attestation verified. The action's token reaches the download and the
+      # fetch alone: no later step, and no process that binds PDFium, has it.
+      # The action's tag is the lock's version.
+      - uses: sheaf-pdf/pdfium-oracle@v0.1.0
+      - name: Check the cases, the pins and every answer
+        run: just test-pdfium
+
   windows:
     name: Tests on Windows
     runs-on: windows-latest
