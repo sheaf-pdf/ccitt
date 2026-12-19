@@ -5,8 +5,10 @@
 //! an outside decoder's; the decoder's under PDFium's reading, its rows and
 //! how far it reads beside a slow reader's of that reading, written apart;
 //! and those the bit writer and the bit reader make with the code tables,
-//! on any input. It's compiled only for tests and under cargo-fuzz's
-//! `--cfg fuzzing`.
+//! on any input. It's compiled only for tests and under the crate's own
+//! `--cfg ccitt_fuzzing`, which its fuzz builds set (`just fuzz`); not under
+//! cargo-fuzz's `--cfg fuzzing`, which a crate that fuzzes its own code and
+//! depends on this one sets on this one too.
 
 use alloc::format;
 use alloc::string::String;

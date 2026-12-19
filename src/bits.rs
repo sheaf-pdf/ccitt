@@ -26,7 +26,7 @@ pub(crate) struct Writer {
 
 impl Writer {
     /// A writer with nothing pending, high bit first ([`BitOrder::MsbFirst`]).
-    #[cfg(any(test, fuzzing))]
+    #[cfg(any(test, ccitt_fuzzing))]
     pub(crate) const fn new() -> Writer {
         Writer::with_order(BitOrder::MsbFirst)
     }
@@ -96,7 +96,7 @@ impl Writer {
     /// The bits put, where all the writer appended went to `out` and `out`
     /// began empty: for the fuzz bodies' writer, which ends a code on a
     /// byte.
-    #[cfg(any(test, fuzzing))]
+    #[cfg(any(test, ccitt_fuzzing))]
     pub(crate) fn bits_put(&self, out: &[u8]) -> u64 {
         out.len() as u64 * 8 + u64::from(self.n)
     }
@@ -138,7 +138,7 @@ pub(crate) struct Reader<'d> {
     /// The turns the decoder's loops took over these bits
     /// ([`step`](Reader::step)), so that the tests and the fuzz bodies can
     /// hold its work to the bits it takes.
-    #[cfg(any(test, fuzzing))]
+    #[cfg(any(test, ccitt_fuzzing))]
     steps: u64,
 }
 
@@ -157,7 +157,7 @@ impl<'d> Reader<'d> {
             acc: 0,
             n: 0,
             lsb: matches!(bit_order, BitOrder::LsbFirst),
-            #[cfg(any(test, fuzzing))]
+            #[cfg(any(test, ccitt_fuzzing))]
             steps: 0,
         }
     }
@@ -167,14 +167,14 @@ impl<'d> Reader<'d> {
     /// Counted only for the tests and the fuzz bodies; else it's nothing.
     #[inline]
     pub(crate) fn step(&mut self) {
-        #[cfg(any(test, fuzzing))]
+        #[cfg(any(test, ccitt_fuzzing))]
         {
             self.steps += 1;
         }
     }
 
     /// The turns counted by [`step`](Reader::step).
-    #[cfg(any(test, fuzzing))]
+    #[cfg(any(test, ccitt_fuzzing))]
     pub(crate) fn steps(&self) -> u64 {
         self.steps
     }

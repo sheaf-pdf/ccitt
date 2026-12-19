@@ -89,7 +89,7 @@ pub(crate) mod bits;
 pub(crate) mod codes;
 mod decoder;
 mod encoder;
-#[cfg(any(test, fuzzing))]
+#[cfg(any(test, ccitt_fuzzing))]
 #[doc(hidden)]
 pub mod fuzz;
 mod line;
@@ -97,10 +97,10 @@ mod line;
 mod pages;
 mod params;
 pub mod pdf;
-#[cfg(any(test, fuzzing))]
+#[cfg(any(test, ccitt_fuzzing))]
 mod reference;
 mod scratch;
-#[cfg(any(test, fuzzing))]
+#[cfg(any(test, ccitt_fuzzing))]
 mod slow;
 pub(crate) mod tables;
 pub mod tiff;

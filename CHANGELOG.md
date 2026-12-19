@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Fuzz-only code under the crate's own cfg:** the code only the fuzz targets use (the hidden `ccitt::fuzz` module, the slow second encoder and decoder it holds the crate's own to, and the decoder's count of its own work) is compiled under `--cfg ccitt_fuzzing`, which the crate's own fuzz builds set, no longer under `--cfg fuzzing`. cargo-fuzz sets `--cfg fuzzing` on every crate it builds, so a project that fuzzes its own code and depends on `ccitt` no longer compiles that code into its build. The documented API is unchanged.
+
 ## 0.1.0 (2026-12-06)
 
 Initial release of `ccitt`, a `#![no_std]` (`alloc`), `#![forbid(unsafe_code)]` ITU-T T.4 (Group 3) and T.6 (Group 4) fax codec (MSRV: Rust 1.88).

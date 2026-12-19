@@ -9,6 +9,14 @@ msrv := `grep -m1 '^rust-version' Cargo.toml | cut -d'"' -f2`
 # Nightly toolchain used by `just fuzz`, overridable via FUZZ_TOOLCHAIN.
 fuzz_toolchain := env("FUZZ_TOOLCHAIN", "nightly")
 
+# The cfg the crate's fuzz-only code (`src/fuzz.rs` and what it reads) is
+# compiled under, which every fuzz build here sets through RUSTFLAGS
+# (cargo-fuzz keeps a RUSTFLAGS it's given, after its own flags). It's the
+# crate's own, not cargo-fuzz's `--cfg fuzzing`, which cargo-fuzz sets on
+# every crate it builds: a project that fuzzes its own code and depends on
+# ccitt doesn't compile ccitt's.
+fuzz_cfg := "--cfg ccitt_fuzzing"
+
 # How to install the pdfium-oracle release `just test-pdfium` and `just
 # pdfium-answers` run: the version pdfium-oracle.lock's `tool` names, which
 # CI installs through the tool's action.
@@ -88,10 +96,10 @@ pdfium-answers:
     "$oracle" cases --write
     "$oracle" record
 
-# Build fuzz targets and lint `--cfg fuzzing` code on stable.
+# Build fuzz targets and lint the fuzz-only code (`fuzz_cfg`) on stable.
 fuzzing:
-    RUSTFLAGS="--cfg fuzzing" cargo check --locked --manifest-path fuzz/Cargo.toml --target-dir target/fuzzing
-    RUSTFLAGS="--cfg fuzzing" cargo clippy --locked --lib --target-dir target/fuzzing -- -D warnings
+    RUSTFLAGS="{{ fuzz_cfg }}" cargo check --locked --manifest-path fuzz/Cargo.toml --target-dir target/fuzzing
+    RUSTFLAGS="{{ fuzz_cfg }}" cargo clippy --locked --lib --target-dir target/fuzzing -- -D warnings
 
 # Build public and private API documentation, failing on warnings.
 doc:
@@ -188,7 +196,7 @@ fuzz target="ccitt" seconds="60":
     host=$(rustc -vV | sed -n 's/^host: //p')
     case "{{ target }}" in
     ccitt|group3|ccitt_pdfium)
-        cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "{{ target }}" -- -max_total_time={{ seconds }} -timeout=10
+        RUSTFLAGS="{{ fuzz_cfg }} ${RUSTFLAGS:-}" cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "{{ target }}" -- -max_total_time={{ seconds }} -timeout=10
         ;;
     *)
         echo "just fuzz: ccitt, group3, or ccitt_pdfium" >&2
@@ -198,4 +206,4 @@ fuzz target="ccitt" seconds="60":
 
 # Minimize a fuzz target's corpus in fuzz/corpus.
 fuzz-cmin target="ccitt":
-    cargo +{{ fuzz_toolchain }} fuzz cmin --target "$(rustc -vV | sed -n 's/^host: //p')" "{{ target }}"
+    RUSTFLAGS="{{ fuzz_cfg }} ${RUSTFLAGS:-}" cargo +{{ fuzz_toolchain }} fuzz cmin --target "$(rustc -vV | sed -n 's/^host: //p')" "{{ target }}"

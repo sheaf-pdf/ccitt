@@ -476,7 +476,7 @@ impl<S: Sink> Decoder<'_, S> {
         if !ahead.no_row {
             ahead.to = end;
         }
-        #[cfg(any(test, fuzzing))]
+        #[cfg(any(test, ccitt_fuzzing))]
         {
             self.looked = self.looked.max(self.reader.bits_read());
         }
@@ -502,7 +502,7 @@ impl<S: Sink> Decoder<'_, S> {
             }),
             Zeros::End | Zeros::Truncated => None,
         };
-        #[cfg(any(test, fuzzing))]
+        #[cfg(any(test, ccitt_fuzzing))]
         {
             self.looked = self.looked.max(look.bits_read());
         }
@@ -546,7 +546,7 @@ impl<S: Sink> Decoder<'_, S> {
                 Zeros::End | Zeros::Truncated => break false,
             }
         };
-        #[cfg(any(test, fuzzing))]
+        #[cfg(any(test, ccitt_fuzzing))]
         {
             self.looked = self.looked.max(look.bits_read());
         }
@@ -567,7 +567,7 @@ impl<S: Sink> Decoder<'_, S> {
         let mut look = self.reader.clone();
         look.seek(first);
         let found = code_ahead(&mut look);
-        #[cfg(any(test, fuzzing))]
+        #[cfg(any(test, ccitt_fuzzing))]
         {
             self.looked = self.looked.max(look.bits_read());
         }

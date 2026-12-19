@@ -52,8 +52,10 @@ harness = false
 [lints.rust]
 unsafe_code = "forbid"
 missing_docs = "warn"
-# cargo-fuzz builds with --cfg fuzzing.
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
+# The fuzz-only code's own cfg, which the justfile's fuzz builds set through
+# RUSTFLAGS (`fuzz_cfg`): not cargo-fuzz's `--cfg fuzzing`, which it sets on
+# every crate it builds, a downstream fuzz build's dependencies among them.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(ccitt_fuzzing)"] }
 
 # The tests code every pair of rows to 10 pixels wide, 1.4 million small
 # pages, through the encoder, a slow second encoder and an outside decoder;
