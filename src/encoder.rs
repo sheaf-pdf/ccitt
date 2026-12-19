@@ -349,6 +349,13 @@ impl Encoder {
     /// entries per row (growing by doubling up to row width if needed; 1D
     /// only grows one buffer).
     ///
+    /// **Memory isn't capped:** the encoder takes no
+    /// [`Limits`](crate::Limits). Its two buffers hold 4 bytes for each
+    /// change of color in the row above and in the row being coded, 8 bytes
+    /// a change, and grow with the densest row to `8 * (columns + 4)` bytes:
+    /// up to 64 times a row's packed bytes ([`Params::stride`]). Bound
+    /// `columns` before encoding rows of an untrusted width.
+    ///
     /// # Errors
     ///
     /// - [`Unencodable::Columns`] if `params.columns == 0`.

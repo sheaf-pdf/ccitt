@@ -76,6 +76,29 @@
 //! - **Uncompressed mode:** recognized and reported ([`FaultKind::Uncompressed`],
 //!   [`Refused::Format`] from [`tiff::TiffParams`]), not decoded or written.
 //!
+//! ## Hazards
+//!
+//! Known, and the caller's to bound:
+//!
+//! - **Damaged-row recovery can read past the block:** with
+//!   [`Options::damaged_rows`] above `0`, a damaged Group 3 row is skipped to
+//!   the next EOL, wherever it is in the bytes given. Pass the strip's or
+//!   stream's own bytes alone, or an EOL in what follows them (the rest of a
+//!   file) can be read as a row.
+//! - **[`Reading::Pdfium`] promises less:** no fault ends its decode. A
+//!   damaged row is painted as far as it got and the next one read, so
+//!   [`End::Rows`] says that the rows stated were drawn, as PDFium draws
+//!   them, not that they were sound (the faults sent to the [`Sink`] say
+//!   that). And it reports no fault where PDFium checks nothing (missing
+//!   EOLs, the end-of-block code, the mixed coding's first-row tag), so even
+//!   [`decode`]'s `Ok` says less than under [`Reading::Strict`], the default
+//!   and the reading to judge a stream by.
+//! - **The encoder's memory isn't capped:** [`Encoder`] and [`encode`] take
+//!   no [`Limits`]. They hold the changes of color of the row above and of
+//!   the row being coded, 8 bytes a change, up to 64 times a row's packed
+//!   bytes ([`Params::stride`]) for a row whose every pixel changes color.
+//!   Bound the widths you encode.
+//!
 //! # `no_std`
 //!
 //! This crate is `#![no_std]` with `alloc` and forbids `unsafe` code. Targets

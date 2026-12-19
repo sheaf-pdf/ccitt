@@ -124,9 +124,12 @@ impl Default for Limits {
 /// - [`Reading::Tiff`] forbids RTC (`end_of_block: true`) on TIFF Compression
 ///   2 (`Coding::Group3`, `!end_of_line`, `Align::RowStart`).
 /// - [`Reading::Pdfium`] requires `Params::rows` to be `Some(_)` and
-///   `Params::columns <= PDFIUM_MAX_DIMENSION` (and
+///   `Params::columns <= PDFIUM_MAX_DIMENSION`.
 ///   [`DecodeParms::pdfium_params`](crate::pdf::DecodeParms::pdfium_params)
-///   also requires height `<= PDFIUM_MAX_DIMENSION`).
+///   also checks the decoder's row count against `1..=PDFIUM_MAX_DIMENSION`:
+///   `/Rows`, or the image's height where `/Rows` is `0` or above 65,535. A
+///   height above the limit is taken where `/Rows` is within it (the rows
+///   returned are the height either way).
 ///
 /// The readings differ mainly on framing quirks and damaged input.
 ///
