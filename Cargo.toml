@@ -1,6 +1,6 @@
 [package]
 name = "ccitt"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
@@ -8,7 +8,7 @@ repository = "https://github.com/sheaf-pdf/ccitt"
 documentation = "https://docs.rs/ccitt"
 description = "CCITT fax codec (ITU-T T.4 Group 3 and T.6 Group 4), no_std: encoder and decoder with PDF /CCITTFaxDecode and TIFF support"
 keywords = ["ccitt", "fax", "tiff", "pdf", "group4"]
-categories = ["compression", "encoding", "no-std"]
+categories = ["compression", "encoding", "multimedia::images", "multimedia::encoding", "no-std"]
 # Only what users need, so local tooling files can't end up in the package.
 include = ["/src", "/README.md", "/CHANGELOG.md", "/LICENSE-APACHE", "/LICENSE-MIT"]
 
@@ -49,11 +49,22 @@ criterion = { version = "0.8", default-features = false, features = ["cargo_benc
 name = "ccitt"
 harness = false
 
+# No unsafe code; every public item documented and with a `Debug`. The
+# library writes nothing to stdout or stderr, nor leaves a `dbg!` behind:
+# a caller's output is its own. The tests may print (`clippy.toml`).
 [lints.rust]
 unsafe_code = "forbid"
 missing_docs = "warn"
-# cargo-fuzz builds with --cfg fuzzing.
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
+missing_debug_implementations = "warn"
+# The fuzz-only code's own cfg, which the justfile's fuzz builds set through
+# RUSTFLAGS (`fuzz_cfg`): not cargo-fuzz's `--cfg fuzzing`, which it sets on
+# every crate it builds, a downstream fuzz build's dependencies among them.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(ccitt_fuzzing)"] }
+
+[lints.clippy]
+print_stdout = "warn"
+print_stderr = "warn"
+dbg_macro = "warn"
 
 # The tests code every pair of rows to 10 pixels wide, 1.4 million small
 # pages, through the encoder, a slow second encoder and an outside decoder;

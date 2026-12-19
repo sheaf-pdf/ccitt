@@ -124,9 +124,12 @@ impl Default for Limits {
 /// - [`Reading::Tiff`] forbids RTC (`end_of_block: true`) on TIFF Compression
 ///   2 (`Coding::Group3`, `!end_of_line`, `Align::RowStart`).
 /// - [`Reading::Pdfium`] requires `Params::rows` to be `Some(_)` and
-///   `Params::columns <= PDFIUM_MAX_DIMENSION` (and
+///   `Params::columns <= PDFIUM_MAX_DIMENSION`.
 ///   [`DecodeParms::pdfium_params`](crate::pdf::DecodeParms::pdfium_params)
-///   also requires height `<= PDFIUM_MAX_DIMENSION`).
+///   also checks the decoder's row count against `1..=PDFIUM_MAX_DIMENSION`:
+///   `/Rows`, or the image's height where `/Rows` is `0` or above 65,535. A
+///   height above the limit is taken where `/Rows` is within it (the rows
+///   returned are the height either way).
 ///
 /// The readings differ mainly on framing quirks and damaged input.
 ///
@@ -989,7 +992,7 @@ pub struct Decoder<'d, S = ()> {
     aligned: bool,
     /// The furthest bit a look ahead has reached, which its work is held to
     /// beside the bits taken.
-    #[cfg(any(test, fuzzing))]
+    #[cfg(any(test, ccitt_fuzzing))]
     looked: u64,
     sink: S,
 }
@@ -1153,7 +1156,7 @@ impl<'d, S: Sink> Decoder<'d, S> {
             whole_to: 0,
             reading: options.reading,
             aligned: matches!(params.align, Align::RowStart),
-            #[cfg(any(test, fuzzing))]
+            #[cfg(any(test, ccitt_fuzzing))]
             looked: 0,
             sink,
         }
@@ -1197,7 +1200,7 @@ impl<'d, S: Sink> Decoder<'d, S> {
     /// hold to the bits it has taken ([`Decoder::bits_taken`]): each takes a
     /// bit or more, or passes a change of the row above, which a bit of the
     /// row before put there.
-    #[cfg(any(test, fuzzing))]
+    #[cfg(any(test, ccitt_fuzzing))]
     pub(crate) fn steps(&self) -> u64 {
         self.reader.steps()
     }
@@ -1205,7 +1208,7 @@ impl<'d, S: Sink> Decoder<'d, S> {
     /// The bits its reader has taken, those of a row not given and past the
     /// data's end among them, or the furthest a look for an end-of-line
     /// code ahead has read, where that's further: what its work is held to.
-    #[cfg(any(test, fuzzing))]
+    #[cfg(any(test, ccitt_fuzzing))]
     pub(crate) fn bits_taken(&self) -> u64 {
         self.reader.bits_read().max(self.looked)
     }
@@ -1213,7 +1216,7 @@ impl<'d, S: Sink> Decoder<'d, S> {
     /// Whether a look for an end-of-line code ahead read to the data's end
     /// and found none, for the fuzz bodies: then what follows the data could
     /// have been read as a code ([`Options::damaged_rows`]).
-    #[cfg(any(test, fuzzing))]
+    #[cfg(any(test, ccitt_fuzzing))]
     pub(crate) fn found_no_code_ahead(&self) -> bool {
         self.no_code_ahead
     }
@@ -1629,7 +1632,7 @@ impl<'r> Row<'r> {
     /// The row as its changes, the line the row decoder made, for the tests
     /// and the fuzz bodies: they hold it to what a line promises and to an
     /// outside decoder's rows, with nothing painted, whatever the width.
-    #[cfg(any(test, fuzzing))]
+    #[cfg(any(test, ccitt_fuzzing))]
     pub(crate) fn line(&self) -> &'r Line {
         self.line
     }
@@ -1797,7 +1800,7 @@ pub enum FaultKind {
 /// end and the last its sink is given or, where damaged rows are
 /// tolerated, followed at once by [`FaultKind::Replaced`] of its row: the
 /// seven kinds.
-#[cfg(any(test, fuzzing))]
+#[cfg(any(test, ccitt_fuzzing))]
 pub(crate) const fn damage(kind: FaultKind) -> bool {
     matches!(
         kind,

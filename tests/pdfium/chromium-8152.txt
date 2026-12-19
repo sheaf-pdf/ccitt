@@ -1,4 +1,4 @@
-# PDFium's answer for each case, as chromium/8152 gives it (oracle/pdfium.py record)
+# PDFium's answer for each case, as chromium/8152 gives it (pdfium-oracle record)
 clean-g4	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 13 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
 clean-g4-rows	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 13 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
 clean-g4-no-eob	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 10 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
