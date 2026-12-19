@@ -1,5 +1,6 @@
 # Fuzz targets in cargo-fuzz's layout, kept in their own workspace so the
-# crate itself stays dependency-free and buildable on stable Rust.
+# crate's own dependencies stay thiserror alone and the crate builds on
+# stable Rust.
 #
 # Run locally with:
 #   just fuzz ccitt

@@ -487,6 +487,26 @@ mod tests {
         assert!(got.pixels == pixels, "{what}: the rows");
     }
 
+    /// [`reads_back`], then, where `damaged`, [`cut_and_turned`]: how many
+    /// decodes of damaged data. `what` is formatted only where a check
+    /// fails. A caller passes it as an argument, never held in a `let`:
+    /// before Rust 1.89, the MSRV's 1.88 among them, a `format_args!`'s
+    /// temporaries end with the `let` statement that holds it.
+    fn reads_back_and_damaged(
+        coded: &[u8],
+        written: &Params,
+        pixels: &[u8],
+        damaged: bool,
+        what: Arguments<'_>,
+    ) -> usize {
+        reads_back(coded, written, pixels, what);
+        if damaged {
+            cut_and_turned(coded, written, what)
+        } else {
+            0
+        }
+    }
+
     /// A row of `columns` pixels held in the low bits of `pixels`, the first
     /// pixel the highest of them, a 1 black, packed under `polarity` onto
     /// `out`: the bits past the width 0.
@@ -534,12 +554,14 @@ mod tests {
                         .with_end_of_block((above ^ below) & 1 == 0);
                     coded.clear();
                     let written = encode(&pixels, &params, &mut coded).unwrap();
-                    let what = format_args!("{columns} {above:#x} {below:#x} {polarity:?}");
-                    reads_back(&coded, &written, &pixels, what);
+                    damaged += reads_back_and_damaged(
+                        &coded,
+                        &written,
+                        &pixels,
+                        columns <= NARROW_PAIRS,
+                        format_args!("{columns} {above:#x} {below:#x} {polarity:?}"),
+                    );
                     pages += 1;
-                    if columns <= NARROW_PAIRS {
-                        damaged += cut_and_turned(&coded, &written, what);
-                    }
                 }
             }
         }
@@ -571,13 +593,15 @@ mod tests {
                 let params = params.with_rows(count);
                 let mut coded = Vec::new();
                 let written = encode(&pixels, &params, &mut coded).unwrap();
-                let what = format_args!("{columns} framing {} {polarity:?}", n + 1);
-                reads_back(&coded, &written, &pixels, what);
+                damaged += reads_back_and_damaged(
+                    &coded,
+                    &written,
+                    &pixels,
+                    columns <= NARROW_ROWS,
+                    format_args!("{columns} framing {} {polarity:?}", n + 1),
+                );
                 blocks += 1;
                 rows += count;
-                if columns <= NARROW_ROWS {
-                    damaged += cut_and_turned(&coded, &written, what);
-                }
             }
         }
         println!("{blocks} blocks of {rows} rows, {damaged} cut or turned");
@@ -617,9 +641,13 @@ mod tests {
             let params = params.with_rows(LONG_RUNS.len() as u32);
             let mut coded = Vec::new();
             let written = encode(&pixels, &params, &mut coded).unwrap();
-            let what = format_args!("framing {}", n + 1);
-            reads_back(&coded, &written, &pixels, what);
-            damaged += cut_and_turned(&coded, &written, what);
+            damaged += reads_back_and_damaged(
+                &coded,
+                &written,
+                &pixels,
+                true,
+                format_args!("framing {}", n + 1),
+            );
         }
         println!("{damaged} cut or turned");
     }
@@ -654,16 +682,18 @@ mod tests {
                         let params = params.with_rows(2);
                         coded.clear();
                         let written = encode(&pixels, &params, &mut coded).unwrap();
-                        let what = format_args!(
-                            "{columns} {above:#x} {below:#x} framing {} k {} {polarity:?}",
-                            n + 1,
-                            k + 1
+                        damaged += reads_back_and_damaged(
+                            &coded,
+                            &written,
+                            &pixels,
+                            columns <= NARROW_FRAMED_PAIRS,
+                            format_args!(
+                                "{columns} {above:#x} {below:#x} framing {} k {} {polarity:?}",
+                                n + 1,
+                                k + 1
+                            ),
                         );
-                        reads_back(&coded, &written, &pixels, what);
                         blocks += 1;
-                        if columns <= NARROW_FRAMED_PAIRS {
-                            damaged += cut_and_turned(&coded, &written, what);
-                        }
                     }
                 }
             }

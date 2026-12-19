@@ -924,10 +924,12 @@ mod tests {
     /// (16,777,216 pairs): encodes every pair of rows through `Scratch::encode`,
     /// holds the byte length to `max_encoded_len`, decodes back through our own
     /// decoder, and verifies the independent `reference::row` bit count stays
-    /// within `7 * columns + 7`. Ignored by default due to runtime; run in
-    /// release mode (`cargo test --release -p ccitt -- --ignored`).
+    /// within `7 * columns + 7`. Ignored by default due to runtime; `just
+    /// exhaustive` runs it alone, in release mode (`cargo test --release --lib
+    /// -- --ignored --exact` and the test's path), which leaves out the other
+    /// ignored tests, libtiff's, which need `tiffcp`.
     #[test]
-    #[ignore]
+    #[ignore = "exhaustive, about 15 s in release: `just exhaustive`"]
     fn every_pair_of_rows_at_width_11_and_12_round_trips_within_bound() {
         let mut ours = Vec::new();
         let mut decoded_out = Vec::new();

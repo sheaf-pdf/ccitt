@@ -48,7 +48,7 @@ const EDGES: [u32; 15] = [
     63, 64, 65, 127, 128, 129, 255, 256, 257, 319, 320, 321, 511, 512, 513,
 ];
 
-/// What the first four bytes of an input to [`encoder`] choose.
+/// What the first four bytes of an input to [`encoder`](fn@encoder) choose.
 struct Layout {
     columns: u32,
     polarity: Polarity,
@@ -492,14 +492,14 @@ pub struct EncodedGroup3 {
 }
 
 /// Encodes rows `data` chooses in Group 3, and holds the encoder to its
-/// promises there, as [`encoder`] does in Group 4. The first six bytes
-/// choose: the width, as [`encoder`]'s do; the polarity; whether the row
-/// count is stated; how many bytes of padding follow each row (0 to 3); a
-/// refusal to try in the middle; the coding, one-dimensional or mixed by a
-/// cadence of 1 to 9 or a larger one; one of the twelve framings the
-/// encoder writes, or for one input in four parameters it refuses; and how
-/// the rows fall into pushes. The rest are the rows, laid out as
-/// [`encoder`] lays them.
+/// promises there, as [`encoder`](fn@encoder) does in Group 4. The first
+/// six bytes choose: the width, as [`encoder`](fn@encoder)'s do; the
+/// polarity; whether the row count is stated; how many bytes of padding
+/// follow each row (0 to 3); a refusal to try in the middle; the coding,
+/// one-dimensional or mixed by a cadence of 1 to 9 or a larger one; one of
+/// the twelve framings the encoder writes, or for one input in four
+/// parameters it refuses; and how the rows fall into pushes. The rest are
+/// the rows, laid out as [`encoder`](fn@encoder) lays them.
 ///
 /// Parameters it refuses are refused by `Encoder::new` and by `encode`,
 /// nothing written. Else the bytes are the reference writer's, written
@@ -1833,6 +1833,7 @@ impl Drawn {
 
 /// What [`decoder`] held: how the decode ended and the faults it met, for
 /// a stable test to see that its inputs reached each end and each kind.
+#[derive(Debug)]
 pub struct Held {
     /// What the decode came to.
     pub decoded: Decoded,
@@ -1842,7 +1843,7 @@ pub struct Held {
 
 /// Decodes any bytes under any parameters and caps and holds the decoder
 /// to its promises. The head chooses the parameters, the caps and what the
-/// rest is ([`Drawn::of`]): coded bytes, code words, or framed rows.
+/// rest is (`Drawn::of`): coded bytes, code words, or framed rows.
 ///
 /// Every call gives the same rows, faults and end; a decode never passes
 /// its cap or a row count stated, gives whole rows with the bits past the
@@ -2791,6 +2792,7 @@ fn opens_with_a_code(data: &[u8]) -> bool {
 /// and the faults it met, for a stable test to see that its inputs reached
 /// each end and each kind in each coding; and what the damaged-row rule
 /// did, where it applied.
+#[derive(Debug)]
 pub struct HeldGroup3 {
     /// The coding the input drew.
     pub coding: Coding,
@@ -2843,7 +2845,7 @@ pub struct LinesHeld {
 /// Decodes Group 3 data of any kind under any parameters and caps, and
 /// holds the decoder to its promises, as [`decoder`] does for Group 4. The
 /// head chooses the parameters, the caps and what the rest is
-/// ([`Drawn3::of`]): coded bytes, Group 3's code words, or rows the fuzz
+/// (`Drawn3::of`): coded bytes, Group 3's code words, or rows the fuzz
 /// bodies' writer frames in T.4's forms and others, whole or damaged, or
 /// with bits of any kind after the last row stated; and one input in eight
 /// is Group 4's rows with those bits after them.
@@ -3598,6 +3600,7 @@ fn slow_alike(data: &[u8], params: &Params, got: &Read, bits: u64) -> bool {
 /// What [`pdfium`] held, for its stable test to see that its inputs reached
 /// each end, each kind of fault the reading notes, each coding and each of
 /// its promises.
+#[derive(Debug)]
 pub struct HeldPdfium {
     /// The coding the input drew.
     pub coding: Coding,
@@ -3621,21 +3624,21 @@ pub struct HeldPdfium {
 
 /// Decodes any bytes under PDFium's reading, under any parameters it takes
 /// and any caps, and holds the decoder to its promises there. Two inputs in
-/// three draw as [`group3`] does ([`Drawn3::of`]): coded bytes, Group 3's
+/// three draw as [`group3`] does (`Drawn3::of`): coded bytes, Group 3's
 /// code words, or rows the fuzz bodies' writer frames in T.4's forms and
 /// others, whole or damaged or with bits after them, in either Group 3
 /// coding and one in eight in Group 4; the third as [`decoder`] does
-/// ([`Drawn::of`]), the same of Group 4. Drawn with no count stated, or
+/// (`Drawn::of`), the same of Group 4. Drawn with no count stated, or
 /// wider than PDFium's decoder takes, the parameters are refused by every
 /// call ([`Refused::Pdfium`]), and then read with a count, from 1 to 256,
 /// and no more than [`PDFIUM_MAX_DIMENSION`] columns.
 ///
 /// Every call gives the same answer, and it keeps what any decode under the
-/// reading promises ([`pdfium_calls`]); the other polarity gives the
+/// reading promises (`pdfium_calls`); the other polarity gives the
 /// complement within the width, and the same decode and faults; where the
 /// decode ended at the rows stated short of the data's end, bytes appended
 /// change nothing, its rows, faults and decode; and the slow reader,
-/// written apart, gives the same rows and reads as far ([`slow_alike`]).
+/// written apart, gives the same rows and reads as far (`slow_alike`).
 /// And rows the input lays out, as [`encoder_group3`] does, coded by the
 /// encoder in one of the twelve framings it writes in Group 3, or in Group
 /// 4 where that draws parameters it refuses, their count stated, are read
