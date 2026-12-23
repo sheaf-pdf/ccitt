@@ -1,5 +1,8 @@
 name: Fuzz
 
+# Every fuzz target, live, on every pull request and every push to main;
+# and twice weekly, and by hand, a long run of each that keeps what it
+# found as the corpus the next runs begin from.
 on:
   push:
     branches: [main]
@@ -11,11 +14,20 @@ on:
 permissions:
   contents: read
 
+# A pull request's run is cancelled when a newer push to it starts one. A
+# re-run cancels nothing. Every other run is a group of its own.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
+
 env:
   CARGO_TERM_COLOR: always
-  # Pinned nightly and cargo-fuzz versions for fuzz builds; bump intentionally.
+  CARGO_INCREMENTAL: 0
+  # The nightly the targets build on, the justfile's `fuzz_toolchain`, and
+  # cargo-fuzz and just; bump on purpose.
   FUZZ_TOOLCHAIN: nightly-2026-10-16
   CARGO_FUZZ_VERSION: "0.13.2"
+  JUST_VERSION: "1.59.0"
 
 jobs:
   fuzz-pr:
@@ -34,6 +46,8 @@ jobs:
         with:
           tool: cargo-fuzz@${{ env.CARGO_FUZZ_VERSION }}
       - uses: extractions/setup-just@v4
+        with:
+          just-version: ${{ env.JUST_VERSION }}
       - name: Restore corpus (ccitt)
         uses: actions/cache/restore@v6
         with:
@@ -91,6 +105,8 @@ jobs:
         with:
           tool: cargo-fuzz@${{ env.CARGO_FUZZ_VERSION }}
       - uses: extractions/setup-just@v4
+        with:
+          just-version: ${{ env.JUST_VERSION }}
       - uses: actions/cache/restore@v6
         with:
           path: fuzz/corpus/${{ matrix.target }}

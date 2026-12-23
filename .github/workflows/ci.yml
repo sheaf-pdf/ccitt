@@ -1,32 +1,56 @@
 name: CI
 
+# Every check runs on every pull request and every push to main: the crate
+# is a codec of untrusted input with no dependency but thiserror, and its
+# whole suite is cheap beside what a missed bug costs. A weekly run checks
+# the same on the newest stable Rust, against the advisory database and the
+# registry as they are that week; a run by hand does too. The fuzz targets'
+# fuzzing is fuzz.yml's.
 on:
   push:
     branches: [main]
   pull_request:
-  # Run monthly against current +stable (tracking Rust's 6-week release cycle),
-  # along with scheduled unlocked-resolution, audit, and Kani checks.
   schedule:
-    - cron: "17 5 1 * *"
+    - cron: "17 5 * * 1"
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# A pull request's run is cancelled when a newer push to it starts one: its
+# newest commit is the one checked to the end. A re-run cancels nothing.
+# Every other run is a group of its own.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
+
 env:
   CARGO_TERM_COLOR: always
-  # Pinned CI tools; bump intentionally (keep SEMVER_TOOLCHAIN and
-  # SEMVER_CHECKS_VERSION moving together).
+  CARGO_INCREMENTAL: 0
+  # The tools, pinned; bump on purpose (SEMVER_TOOLCHAIN and
+  # SEMVER_CHECKS_VERSION together, as the checks read the toolchain's
+  # rustdoc JSON).
+  JUST_VERSION: "1.59.0"
   NEXTEST_VERSION: "0.9.152"
   SEMVER_TOOLCHAIN: "1.99"
   SEMVER_CHECKS_VERSION: "0.51.0"
   AUDIT_VERSION: "0.23.0"
   KANI_VERSION: "0.67.0"
+  # The nightly `unlocked` checks the least versions on, the fuzz targets'.
+  FUZZ_TOOLCHAIN: nightly-2026-10-16
 
+# Each job's work is a recipe of the justfile, so a developer runs what CI
+# runs: `just ci` runs every job here but `windows`, `audit` and
+# `unlocked`, each its own recipe (the justfile's `ci` says why). No job
+# keeps a build cache: the crate and its few dependencies build in a
+# minute or two, and the repository's cache holds the fuzz corpora
+# (fuzz.yml) and the PDFium build the oracle's action keeps, and nothing
+# that could evict them.
 jobs:
   check:
-    name: Rust checks
+    name: Format, lints, fuzz build, tests, libtiff, the exhaustive test and docs
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
@@ -38,60 +62,48 @@ jobs:
         with:
           tool: cargo-nextest@${{ env.NEXTEST_VERSION }}
       - uses: extractions/setup-just@v4
+        with:
+          just-version: ${{ env.JUST_VERSION }}
       - name: Install libtiff tools
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libtiff-tools
-      - name: Check formatting
+      - name: Formatting
         run: just fmt
       - name: Clippy
         run: just clippy
-      - name: Build fuzz targets
+      - name: The fuzz targets built and linted
         run: just fuzzing
-      - name: Test (including doctests)
+      - name: Tests and doctests
         run: just test
-      - name: Cross-check against libtiff
+      - name: Cross-checked against libtiff
         run: just test-libtiff
-      - name: Build documentation
+      - name: Every pair of rows at widths 11 and 12, coded and decoded
+        run: just exhaustive
+      - name: Documentation
         run: just doc
 
-  pdfium:
-    name: PDFium's answers
+  msrv:
+    name: Tests on the MSRV
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: extractions/setup-just@v4
-      # pdfium-oracle at the version pdfium-oracle.lock names, from its
-      # release, its SHA-256 and attestation verified; then the build the
-      # lock pins, into target/, held to the lock's SHA-256s and its own
-      # attestation verified. The action's token reaches the download and the
-      # fetch alone: no later step, and no process that binds PDFium, has it.
-      # The action's tag is the lock's version.
-      - uses: sheaf-pdf/pdfium-oracle@v0.1.0
-      - name: Check the cases, the pins and every answer
-        run: just test-pdfium
-
-  windows:
-    name: Tests on Windows
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest@${{ env.NEXTEST_VERSION }}
-      - name: Test (including doctests)
+      - name: Install the toolchain Cargo.toml's rust-version names
         run: |
-          cargo nextest run --locked
-          cargo test --locked --doc
-        env:
-          RUSTDOCFLAGS: -D warnings
+          tc=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          rustup toolchain install "$tc" --profile minimal --no-self-update
+          rustup target add thumbv6m-none-eabi --toolchain "$tc"
+      - uses: extractions/setup-just@v4
+        with:
+          just-version: ${{ env.JUST_VERSION }}
+      - name: The library built, and every test and doctest run, on the MSRV
+        run: just msrv
 
   targets:
     name: no_std and 32-bit targets
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
@@ -101,40 +113,52 @@ jobs:
           components: clippy
           targets: thumbv6m-none-eabi, wasm32-unknown-unknown
       - uses: extractions/setup-just@v4
-      - name: Check no_std and wasm32
+        with:
+          just-version: ${{ env.JUST_VERSION }}
+      - name: thumbv6m-none-eabi built, wasm32-unknown-unknown linted
         run: just no-std
 
-  msrv:
-    name: Minimum supported Rust
-    runs-on: ubuntu-latest
+  windows:
+    name: Tests on Windows
+    runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Install declared rust-version toolchain
-        run: |
-          tc=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
-          rustup toolchain install "$tc" --profile minimal --no-self-update
-          rustup target add thumbv6m-none-eabi --toolchain "$tc"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@${{ env.NEXTEST_VERSION }}
       - uses: extractions/setup-just@v4
-      - name: Check library on MSRV
-        run: just msrv
+        with:
+          just-version: ${{ env.JUST_VERSION }}
+      # just runs a recipe's lines, and the justfile's backticks, with
+      # `sh`, which Git for Windows gives the runner. The PDFium set's
+      # files are read byte for byte, as .gitattributes keeps them through
+      # a Windows checkout.
+      - name: Tests and doctests
+        run: just test
 
   package:
     name: Package
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: extractions/setup-just@v4
-      - name: Verify crates.io package
+        with:
+          just-version: ${{ env.JUST_VERSION }}
+      - name: The package crates.io would get, its files checked and its tests run
         run: just package
 
   semver:
     name: Published API
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
@@ -146,47 +170,61 @@ jobs:
         with:
           tool: cargo-semver-checks@${{ env.SEMVER_CHECKS_VERSION }}
       - uses: extractions/setup-just@v4
-      - name: Check public API against crates.io
+        with:
+          just-version: ${{ env.JUST_VERSION }}
+      - name: The public API against the version on crates.io
         run: just semver
 
-  unlocked:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    name: Fresh resolution and minimal versions
+  pdfium:
+    name: PDFium's answers
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@nightly
       - uses: dtolnay/rust-toolchain@stable
-      - uses: taiki-e/install-action@v2
+      - uses: extractions/setup-just@v4
         with:
-          tool: cargo-nextest@${{ env.NEXTEST_VERSION }}
-      - name: Install declared MSRV toolchain
-        run: |
-          tc=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
-          rustup toolchain install "$tc" --profile minimal --no-self-update
-          rustup target add thumbv6m-none-eabi --toolchain "$tc"
-      - name: Fresh dependency resolution on MSRV
-        run: |
-          tc=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
-          rm -f Cargo.lock
-          cargo +"$tc" build --lib
-          cargo +"$tc" build --lib --target thumbv6m-none-eabi
-      - name: Direct minimal versions check
-        run: |
-          rm -f Cargo.lock
-          cargo +nightly -Z direct-minimal-versions check --lib
-      - name: Fresh dependency resolution on stable
-        run: |
-          rm -f Cargo.lock
-          cargo nextest run
-          RUSTDOCFLAGS="-D warnings" cargo test --doc
+          just-version: ${{ env.JUST_VERSION }}
+      - name: The action's tag below is the lock's tool
+        run: just pdfium-action
+      # pdfium-oracle at the version pdfium-oracle.lock names, from its
+      # release, its SHA-256 and attestation verified; then the build the
+      # lock pins, into target/, held to the lock's SHA-256s and its own
+      # attestation verified. The action's token reaches the download and
+      # the fetch alone: no later step, and no process that binds PDFium,
+      # has it. The action's tag is the lock's version (`just
+      # pdfium-action`, above).
+      - uses: sheaf-pdf/pdfium-oracle@v0.2.1
+      - name: The cases, the pins, every answer, and the decoder held to them
+        run: just test-pdfium
 
+  kani:
+    name: Kani proofs
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Kani
+        run: |
+          cargo install --locked kani-verifier --version "$KANI_VERSION"
+          cargo kani setup
+      - uses: extractions/setup-just@v4
+        with:
+          just-version: ${{ env.JUST_VERSION }}
+      - name: Every proof
+        run: just kani
+
+  # The advisory database and the registry as they are that day: on every
+  # pull request, so a new advisory or a release that breaks the crate is
+  # seen at once, and weekly.
   audit:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     name: Security advisories
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:
@@ -194,27 +232,34 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-audit@${{ env.AUDIT_VERSION }}
-      - name: Audit Cargo.lock files
-        run: |
-          status=0
-          for lock in Cargo.lock fuzz/Cargo.lock kani/Cargo.lock; do
-            echo "::group::cargo audit ($lock)"
-            if ! cargo audit --file "$lock"; then
-              status=1
-            fi
-            echo "::endgroup::"
-          done
-          exit "$status"
+      - uses: extractions/setup-just@v4
+        with:
+          just-version: ${{ env.JUST_VERSION }}
+      - name: Each lock audited
+        run: just audit
 
-  kani:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    name: Kani proofs
+  unlocked:
+    name: Fresh resolution and minimal versions
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: model-checking/kani-github-action@v1
+      - uses: dtolnay/rust-toolchain@master
         with:
-          kani-version: ${{ env.KANI_VERSION }}
-          working-directory: kani
+          toolchain: ${{ env.FUZZ_TOOLCHAIN }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@${{ env.NEXTEST_VERSION }}
+      - name: Install the toolchain Cargo.toml's rust-version names
+        run: |
+          tc=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          rustup toolchain install "$tc" --profile minimal --no-self-update
+          rustup target add thumbv6m-none-eabi --toolchain "$tc"
+      - uses: extractions/setup-just@v4
+        with:
+          just-version: ${{ env.JUST_VERSION }}
+      - name: Fresh resolutions on the MSRV and stable, and the least versions
+        run: just unlocked
