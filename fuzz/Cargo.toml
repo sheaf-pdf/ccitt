@@ -23,7 +23,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 # Outside Group 4 and Group 3 decoder for differential fuzzing in `ccitt`
 # and `group3` (hayro.rs); kept out of the crate's own non-dev dependencies.
-hayro-ccitt = "0.5"
+hayro-ccitt = "0.6"
 ccitt = { path = ".." }
 
 [[bin]]
