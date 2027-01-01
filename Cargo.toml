@@ -27,7 +27,7 @@ bench = false
 # code as the code tables and the bit writer put it, and its rows are the
 # decoder's; the benchmarks time the decoder beside it.
 # Never built for a user of the crate.
-hayro-ccitt = "0.5"
+hayro-ccitt = "0.6"
 # A counting global allocator, for the tests that hold the encoder and the
 # decoder to what they allocate. Only the test binary that names it links
 # it.
